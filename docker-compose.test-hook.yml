@@ -1,0 +1,18 @@
+# Use with the disposable cjr-lab only. No endpoint is published.
+services:
+  api:
+    secrets: [hook_test_key]
+    environment:
+      WEBHOOK_OWNER: labhook
+      WEBHOOK_URL: http://hook-test:8099/complete
+      WEBHOOK_SECRET_FILE: /run/secrets/hook_test_key
+      CJR_TEST_HOOK: "1"
+  hook-test:
+    image: python:3.12-slim
+    command: ["python", "-u", "/test.py"]
+    volumes:
+      - ./scripts/hook_sink.py:/test.py:ro
+    secrets: [hook_test_key]
+secrets:
+  hook_test_key:
+    file: ./.local/hook-test

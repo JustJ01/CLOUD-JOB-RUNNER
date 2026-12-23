@@ -1,0 +1,19 @@
+{
+  "jobs": 294,
+  "http_failure_rate": 0,
+  "requests": 4107,
+  "post_poll_p95_ms": 16.926369999999995,
+  "seconds": 158.328003,
+  "throughput": 1.8569046184457971,
+  "total_ms": {
+    "p(95)": 4862.999999999991,
+    "max": 8093,
+    "avg": 1181.6190476190477,
+    "med": 659
+  },
+  "condition": "warm",
+  "repetition": 1,
+  "started": "2026-12-22T13:27:31.424673+00:00",
+  "timeouts": 6,
+  "reason": "The lab recorded six TIMEOUT results after the Docker restart. k6 failed its successful_jobs threshold. Excluded from complete-run medians."
+}

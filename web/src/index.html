@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cloud Job Runner · Playground</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23068072'/%3E%3Cpath d='m10 8 13 8-13 8Z' fill='white'/%3E%3C/svg%3E">
+<style>/* STYLES */</style>
+</head>
+<body>
+<dialog id="access" aria-labelledby="enter-key">
+  <form id="unlock">
+    <h2 id="enter-key">Connect to Cloud Job Runner</h2>
+    <p>Enter your personal API key. On a local installation, copy the value after your account name in <code>.local/api-keys</code>.</p>
+    <label>API key<input id="token" type="password" autocomplete="off" required></label>
+    <span role="alert" id="key-error"></span>
+    <div class="actions"><a href="/?replay">View recorded demo</a><span class="spacer"></span><button class="btn primary">Connect</button></div>
+  </form>
+</dialog>
+<header><div class="wrap top">
+  <a href="#playground" class="logo" aria-label="Cloud Job Runner home">
+    <svg width="39" height="39" viewBox="0 0 40 40" fill="none" aria-hidden="true">
+      <path d="M3 27 20 36 37 27" stroke="#087c71" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+      <path d="M3 20 20 29 37 20" stroke="#0ab49e" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+      <path d="M2 12Q1 13 3 14L18 22Q20 23 22 22L37 14Q39 13 38 12L22 3.5Q20 2.5 18 3.5Z" fill="#059482"/>
+      <path d="m16 8.5 11 4.4-11 4.3Z" fill="white"/>
+    </svg>Cloud Job Runner
+  </a>
+  <nav aria-label="Main">
+    <a href="#playground"><i data-icon="CodeXml"></i>Playground</a>
+    <a href="#history"><i data-icon="History"></i>Job history</a>
+    <a href="#workers"><i data-icon="Activity"></i>Workers</a>
+    <a href="#system"><i data-icon="Workflow"></i>System</a>
+  </nav>
+  <div class="tools">
+    <a href="#system" id="connection"><b class="dot"></b><span>Connecting</span></a>
+    <button id="logout" hidden title="Forget the API key">Sign out</button>
+    <button id="theme" class="icon" aria-label="Switch color theme" title="Switch color theme"><i data-icon="Moon"></i></button>
+    <button id="help" class="icon" aria-label="Demo guide" title="Demo guide"><i data-icon="CircleHelp"></i></button>
+  </div>
+</div></header>
+<main class="wrap">
+  <aside id="banner" hidden role="alert"></aside>
+  <section id="playground">
+    <div class="titlebar">
+      <h1>Playground</h1>
+      <div class="actions">
+        <div class="examples">
+          <button id="examples" class="btn" aria-expanded="false" aria-controls="menu"><i data-icon="BookOpen"></i>Examples<i data-icon="ChevronDown" class="small"></i></button>
+          <div id="menu" hidden></div>
+        </div>
+        <button class="btn primary" id="run"><i data-icon="Play"></i><span>Run job</span><kbd>Ctrl ↵</kbd></button>
+      </div>
+    </div>
+    <div class="bench">
+      <section class="card editor" aria-label="Code editor">
+        <div class="bar">
+          <label class="language selector">
+            <span id="lang-icon"></span><strong id="lang-name">Python</strong><i data-icon="ChevronDown"></i>
+            <select id="language" aria-label="Language"></select>
+          </label>
+          <span class="filename" id="filename">main.py</span>
+          <div class="spacer"></div>
+          <button class="icon" id="restore" title="Reset example" aria-label="Reset example"><i data-icon="RotateCcw"></i></button>
+          <button class="icon" id="copy-code" title="Copy code" aria-label="Copy code"><i data-icon="Copy"></i></button>
+          <button hidden id="inputs">Input &amp; tests</button>
+          <button class="icon" id="expand" title="Expand editor" aria-label="Expand editor"><i data-icon="Maximize2"></i></button>
+        </div>
+        <div id="editor"></div>
+        <div class="settings">
+          <label class="selector"><span>Priority</span><span class="value"><i id="rank"></i><b id="priority-val"></b><i data-icon="ChevronDown"></i></span>
+            <select aria-label="Priority" id="priority"><option value="HIGH">High</option><option value="MEDIUM" selected>Medium</option><option value="LOW">Low</option></select>
+          </label>
+          <label class="selector"><span>Timeout</span><span class="value"><i data-icon="Timer"></i><b id="timeout-val"></b><i data-icon="ChevronDown"></i></span><select aria-label="Timeout" id="timeout"></select></label>
+          <label class="selector"><span>Memory</span><span class="value"><i data-icon="MemoryStick"></i><b id="memory-val"></b><i data-icon="ChevronDown"></i></span><select aria-label="Memory" id="memory"></select></label>
+        </div>
+      </section>
+      <section class="card execution" aria-label="Job execution">
+        <div class="bar"><h2><i data-icon="Activity"></i>Execution</h2><div class="spacer"></div><span id="status" role="status"></span></div>
+        <div class="visual">
+          <div class="path" id="flow"></div>
+          <div class="stages" id="stages"></div>
+        </div>
+        <div class="terminal">
+          <div class="bar"><h2><i data-icon="Terminal"></i>Output</h2><div class="spacer"></div>
+            <button id="inspect" class="terminal-link" title="View job details" hidden></button>
+            <button id="copy-output" class="icon" aria-label="Copy output" title="Copy output"><i data-icon="Copy"></i></button>
+          </div>
+          <pre id="output" tabindex="0" aria-label="Job output"></pre>
+          <div id="foot"></div>
+        </div>
+      </section>
+    </div>
+    <section class="recent">
+      <div class="section-head"><h2>Recent jobs</h2><div class="spacer"></div><a href="#history">View all<i data-icon="ArrowRight"></i></a></div>
+      <div class="card table" id="latest"></div>
+    </section>
+  </section>
+  <section id="history" hidden>
+    <div class="titlebar"><h1>Job history</h1><button class="btn" id="export"><i data-icon="Download"></i>Export CSV</button></div>
+    <div class="metrics card" id="metrics"></div>
+    <div class="filters">
+      <label><i data-icon="Search"></i><input type="search" id="search" maxlength="36" placeholder="Search job ID" aria-label="Search job ID"></label>
+      <select id="filter-language" aria-label="Filter language"><option value="">All languages</option></select>
+      <select id="filter-verdict" aria-label="Filter judge verdict"><option value="">All verdicts</option><option>Accepted</option><option>Wrong Answer</option><option>TLE</option><option>MLE</option><option>Runtime Error</option></select>
+      <select id="filter-status" aria-label="Filter status"><option value="">All statuses</option></select>
+    </div>
+    <div class="card table" id="all"></div>
+    <div class="pages"><span id="count"></span><div class="spacer"></div><button class="btn" id="prev">Previous</button><button class="btn" id="next">Next</button></div>
+  </section>
+  <section id="workers" hidden>
+    <div class="titlebar">
+      <h1>Worker timeline</h1>
+      <div class="segments" id="source-mode" role="group" aria-label="Timeline source">
+        <button id="live-mode">Live</button><button id="saved-mode">k6 recordings</button>
+      </div>
+    </div>
+    <div class="card tracks-card">
+      <div class="track-toolbar">
+        <div><h2 id="track-title">Execution by worker</h2><small id="track-caption"></small></div>
+        <div id="scale-mode" class="segments" role="group" aria-label="Select measured worker count" hidden>
+          <button data-scale="1">1 worker</button><button data-scale="2">2</button><button data-scale="4">4</button>
+        </div>
+        <button class="btn" id="pause-live">Pause</button>
+      </div>
+      <div id="tracks" role="group" aria-label="Recent execution intervals"></div>
+      <div id="timeline-legend"><span>Completed</span><span>Running</span><span>Failed / timeout</span><span>Interrupted</span></div>
+      <div id="scrubber" hidden><button class="btn" id="replay-load">Play</button><input aria-label="Position in recorded run" id="cursor" type="range" min="0" step="100"><output id="position"></output></div>
+      <div id="focus-job">Select an interval to inspect an attempt.</div>
+      <div id="track-summary"></div>
+    </div>
+    <div class="experiments">
+      <section class="card">
+        <h2><i data-icon="Layers"></i><span id="load-title">Load generator</span></h2>
+        <div id="load-controls">
+          <p>Submit a small batch of Python jobs. Each holds one worker for a second. Your usual quotas apply.</p>
+          <div class="actions"><select id="batch-size" aria-label="Batch size"><option value="4">4 jobs</option><option value="6">6 jobs</option><option value="8">8 jobs</option></select><button class="btn primary" id="send-load"><i data-icon="Play"></i>Run batch</button></div>
+          <output id="load-report" role="status"></output>
+        </div>
+        <div id="sample-stats" hidden></div>
+      </section>
+      <section class="card">
+        <h2><i data-icon="RefreshCw"></i>Crash recovery <small>Recorded</small></h2>
+        <p id="crash-caption">A worker was killed during execution. Follow the same job through the next claim and result.</p>
+        <div id="recovery-track"><div id="recovery-bar"></div><span id="recovery-marker"></span></div>
+        <div id="crash-steps"></div>
+        <div class="actions"><button id="crash-play" class="btn">Replay at 4×</button><output id="crash-state"></output></div>
+      </section>
+    </div>
+  </section>
+  <section id="system" hidden>
+    <div class="titlebar"><h1>System</h1><a class="btn" href="#playground"><i data-icon="CodeXml"></i>Playground</a></div>
+    <div id="system-stats" class="card metrics"></div>
+    <div class="section-head"><h2>How a job runs</h2></div>
+    <div id="nodes"></div>
+    <div class="card detail" id="explainer"></div>
+    <div class="section-head"><h2>Dead-letter queue</h2><div class="spacer"></div><span id="dead-count"></span></div>
+    <div id="dead" class="card table"></div>
+  </section>
+  <footer><span id="mode"></span><span class="spacer"></span><button id="guide">Demo guide <i data-icon="ArrowUpRight"></i></button></footer>
+</main>
+<dialog id="dialog" aria-labelledby="dialog-title">
+  <div class="bar"><h2 id="dialog-title"></h2><div class="spacer"></div><button class="icon" id="close" aria-label="Close dialog"><i data-icon="X"></i></button></div>
+  <div class="body"></div>
+</dialog>
+<div id="toast" role="status" hidden></div>
+<script>/* BUNDLE */</script>
+<!-- LICENSES -->
+</body>
+</html>

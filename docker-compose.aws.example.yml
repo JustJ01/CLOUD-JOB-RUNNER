@@ -1,0 +1,33 @@
+# Local S3 + SQS smoke test. Run scripts/start-aws-smoke.ps1 in a dedicated shell.
+# See AWS_MIGRATION_GUIDE.md for setup and teardown. Never paste keys here.
+# Compose 2.24.4+ supports !override for a localhost-only port binding.
+x-aws-env: &aws-env
+  AWS_REGION: ${AWS_REGION:-ap-south-1}
+  AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:?export temporary credentials}
+  AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:?export temporary credentials}
+  AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:?export the temporary session token}
+  STORAGE_BACKEND: s3
+  S3_BUCKET: ${S3_BUCKET:?set the exact bucket name}
+  QUEUE_BACKEND: sqs
+  SQS_HIGH_URL: ${SQS_HIGH_URL:?run scripts/start-aws-smoke.ps1 to load queue URLs}
+  SQS_MEDIUM_URL: ${SQS_MEDIUM_URL:?run scripts/start-aws-smoke.ps1 to load queue URLs}
+  SQS_LOW_URL: ${SQS_LOW_URL:?run scripts/start-aws-smoke.ps1 to load queue URLs}
+  SQS_DLQ_URL: ${SQS_DLQ_URL:?run scripts/start-aws-smoke.ps1 to load queue URLs}
+
+services:
+  console:
+    profiles: ["local-only"]
+  api:
+    build:
+      args:
+        FEATURES: "s3 sqs"
+    ports: !override
+      - "127.0.0.1:8000:8000"
+    environment: *aws-env
+  worker:
+    build:
+      args:
+        FEATURES: "s3 sqs"
+    environment:
+      <<: *aws-env
+      EXECUTION_MODE: local

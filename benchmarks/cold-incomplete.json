@@ -1,0 +1,19 @@
+{
+  "jobs": 221,
+  "http_failure_rate": 0,
+  "requests": 11390,
+  "post_poll_p95_ms": 7.9239,
+  "seconds": 411.0934816,
+  "throughput": 0.5375906208482192,
+  "total_ms": {
+    "med": 1837,
+    "p(95)": 3110,
+    "max": 3508,
+    "avg": 1776.1538461538462
+  },
+  "condition": "cold",
+  "repetition": 2,
+  "started": "2026-12-22T18:17:49.785069+00:00",
+  "timeouts": 79,
+  "reason": "The lab recorded 79 TIMEOUT results. k6 failed its successful_jobs threshold. Excluded from complete-run medians."
+}

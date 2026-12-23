@@ -1,0 +1,16 @@
+{
+  "job_id": "fd86a9cf-df0f-47bd-ae04-2b7accf99c89",
+  "trace_id": "fd86a9cfdf0f47bdae042b7accf99c89",
+  "spans": [
+    "POST /jobs",
+    "execute job"
+  ],
+  "metrics": {
+    "queue_wait_p95_seconds": 1.3966983499999999,
+    "execution_p95_seconds": 1.0546727499999993,
+    "dlq_depth": 0.0,
+    "outbox_lag_seconds": 0.0
+  },
+  "panels": 8,
+  "signed_retry": true
+}

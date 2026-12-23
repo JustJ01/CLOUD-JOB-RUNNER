@@ -1,0 +1,12 @@
+node_modules
+dist
+test-results
+test
+*.log
+
+.env*
+.local
+.npmrc
+secrets
+*.pem
+*.key

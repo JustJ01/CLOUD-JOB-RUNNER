@@ -1,0 +1,107 @@
+services:
+  console:
+    build: ./web
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      - api
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: jobrunner
+      POSTGRES_USER: jobrunner
+      POSTGRES_PASSWORD: jobrunner
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U jobrunner -d jobrunner"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    secrets:
+      - cjr_keys
+    build:
+      context: .
+      dockerfile: api/Dockerfile
+      args:
+        # Cargo features, e.g. FEATURES=s3 docker compose build api.
+        # Empty (default) preserves the plain local build.
+        FEATURES: ${FEATURES:-}
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgres://jobrunner:jobrunner@postgres:5432/jobrunner
+      REDIS_URL: redis://redis:6379/0
+      MAX_TIMEOUT_SECONDS: 10
+      MAX_MEMORY_MB: 512
+      REQUESTS_PER_MINUTE: ${REQUESTS_PER_MINUTE:-1200}
+      SUBMISSIONS_PER_MINUTE: ${SUBMISSIONS_PER_MINUTE:-60}
+      MAX_ACTIVE_JOBS: ${MAX_ACTIVE_JOBS:-8}
+      EXECUTION_MODE: ${EXECUTION_MODE:-local}
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8000:8000"
+
+  worker:
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp
+    build:
+      context: .
+      dockerfile: worker/Dockerfile
+      args:
+        # Cargo features, e.g. FEATURES="s3 sqs" docker compose build worker.
+        # Empty (default) preserves the plain local build.
+        FEATURES: ${FEATURES:-}
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgres://jobrunner:jobrunner@postgres:5432/jobrunner
+      REDIS_URL: redis://redis:6379/0
+      MAX_RETRIES: 2
+      RUNNER_PREFIX: cloud-job-runner-
+      REAPER_STALE_SECONDS: ${REAPER_STALE_SECONDS:-60}
+      RUNNER_RUNTIME: ${RUNNER_RUNTIME:-runc}
+      REQUIRE_ROOTLESS: ${REQUIRE_ROOTLESS:-0}
+      WARM_POOL: ${WARM_POOL:-0}
+      PRIORITY_AGING_SECONDS: ${PRIORITY_AGING_SECONDS:-30}
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:-}
+      DLQ_RETENTION_DAYS: 30
+      DLQ_PURGE_INTERVAL_SECONDS: 3600
+      # QUEUE_BACKEND: redis # or sqs (needs --features sqs + SQS_*_URL)
+      # STORAGE_BACKEND: local # or s3 (needs --features s3 + S3_BUCKET)
+      # EXECUTION_MODE: local # or batch-submit (needs --features batch + BATCH_JOB_QUEUE + BATCH_JOB_DEFINITION_PREFIX)
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      # Local-development only: the worker needs Docker to create disposable runners.
+      - ${CJR_DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock
+
+secrets:
+  cjr_keys:
+    file: ${CJR_KEYS_FILE:-./.local/api-keys}
+
+volumes:
+  postgres-data:

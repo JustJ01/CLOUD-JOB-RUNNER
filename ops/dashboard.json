@@ -1,0 +1,332 @@
+{
+  "uid": "cjr",
+  "title": "Cloud Job Runner",
+  "refresh": "5s",
+  "schemaVersion": 39,
+  "timezone": "browser",
+  "time": {
+    "from": "now-30m",
+    "to": "now"
+  },
+  "links": [
+    {
+      "title": "Find a job trace",
+      "type": "link",
+      "url": "http://localhost:16686"
+    }
+  ],
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Queue wait · p95",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "cjr-prom"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "cjr_queue_wait_p95_seconds",
+          "legendFormat": "Queue wait · p95"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 6,
+        "h": 5
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Queue wait · p95 · trend",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "cjr-prom"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "cjr_queue_wait_p95_seconds",
+          "legendFormat": "Queue wait · p95"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 5,
+        "w": 12,
+        "h": 8
+      },
+      "options": {
+        "legend": {
+          "showLegend": false
+        }
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Execution · p95",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "cjr-prom"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "cjr_execution_p95_seconds",
+          "legendFormat": "Execution · p95"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "green"
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "x": 6,
+        "y": 0,
+        "w": 6,
+        "h": 5
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Execution · p95 · trend",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "cjr-prom"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "cjr_execution_p95_seconds",
+          "legendFormat": "Execution · p95"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "green"
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 5,
+        "w": 12,
+        "h": 8
+      },
+      "options": {
+        "legend": {
+          "showLegend": false
+        }
+      }
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Oldest unpublished job",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "cjr-prom"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "cjr_outbox_lag_seconds",
+          "legendFormat": "Oldest unpublished job"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "orange"
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 6,
+        "h": 5
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Oldest unpublished job · trend",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "cjr-prom"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "cjr_outbox_lag_seconds",
+          "legendFormat": "Oldest unpublished job"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "orange"
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 13,
+        "w": 12,
+        "h": 8
+      },
+      "options": {
+        "legend": {
+          "showLegend": false
+        }
+      }
+    },
+    {
+      "id": 7,
+      "type": "stat",
+      "title": "Dead-letter queue",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "cjr-prom"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "cjr_dlq_depth",
+          "legendFormat": "Dead-letter queue"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "red"
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "x": 18,
+        "y": 0,
+        "w": 6,
+        "h": 5
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Dead-letter queue · trend",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "cjr-prom"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "cjr_dlq_depth",
+          "legendFormat": "Dead-letter queue"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "red"
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 13,
+        "w": 12,
+        "h": 8
+      },
+      "options": {
+        "legend": {
+          "showLegend": false
+        }
+      }
+    }
+  ]
+}

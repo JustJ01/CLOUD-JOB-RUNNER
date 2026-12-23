@@ -1,0 +1,181 @@
+"""Integration checks on an idle, disposable Compose project. No third-party packages."""
+import concurrent.futures
+import json
+import os
+import subprocess
+import time
+import uuid
+from pathlib import Path
+from urllib import error, request
+
+ROOT = Path(__file__).resolve().parents[1]
+BASE = "http://127.0.0.1:8000"
+KEYS = dict(line.split("=", 1) for line in (ROOT / ".local/api-keys").read_text().splitlines())
+A, B = KEYS["demo"], KEYS["guest"]
+
+
+def call(path, data=None, key=A, status=200, idem=None):
+    headers = {"Content-Type": "application/json"}
+    if key:
+        headers["X-API-Key"] = key
+    if idem:
+        headers["Idempotency-Key"] = idem
+    req = request.Request(BASE + path, None if data is None else json.dumps(data).encode(), headers)
+    try:
+        r = request.urlopen(req, timeout=10)
+    except error.HTTPError as exc:
+        r = exc
+    with r:
+        text = r.read().decode()
+        assert r.status == status, (path, r.status, text[:250])
+        return json.loads(text)
+
+
+def submit(code, key=A, **args):
+    return call("/jobs", dict(language="python", code=code, **args), key, 202)["job_id"]
+
+
+def wait(job, running=False, key=A, seconds=45):
+    until = time.monotonic() + seconds
+    while time.monotonic() < until:
+        state = call("/jobs/" + job, key=key)["status"]
+        if running and state == "RUNNING":
+            return
+        if not running and state not in ("QUEUED", "RUNNING"):
+            return call("/jobs/" + job + "/result", key=key)
+        time.sleep(.1)
+    raise TimeoutError(job)
+
+
+def dc(*args):
+    return subprocess.check_output(["docker", "compose", *args], cwd=ROOT, text=True).strip()
+
+
+def check():
+    assert os.environ.get("COMPOSE_PROJECT_NAME") in ("cjr-ci", "cjr-lab")
+    assert call("/health", key=None)["status"] == "ok"
+    assert "/jobs/{id}/events" in call("/openapi.json", key=None)["paths"]
+    assert "/jobs/{id}/submission" in call("/openapi.json",key=None)["paths"]
+    call("/jobs", key=None, status=401)
+    call("/stats", key="bad", status=401)
+    call("/jobs?limit=101", status=422)
+    before = call("/stats", key=B)["total_jobs"]
+    payload = dict(language="python", code="print(input())", stdin="hello\n")
+    idem = str(uuid.uuid4())
+    def once(_):
+        return call("/jobs", payload, A, 202, idem)["job_id"]
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        jobs = list(pool.map(once, range(4)))
+    assert len(set(jobs)) == 1
+    j = jobs[0]
+    call("/jobs", dict(payload, stdin="changed"), A, 409, idem)
+    for path, body in [("/jobs/"+j,None),("/jobs/"+j+"/result",None),("/jobs/"+j+"/events",None),
+                       ("/jobs/"+j+"/cancel",{}),("/dlq/"+j+"/redrive",{})]:
+        call(path, body, B, 404)
+    assert j not in str(call("/jobs", key=B))
+    assert call("/stats", key=B)["total_jobs"] == before
+    assert wait(j)["stdout"] == "hello\n"
+    path=f"/jobs/{j}/submission"
+    call(path,key=None,status=401)
+    call(path,key=B,status=404)
+    saved=call(path)
+    assert saved==dict(payload,tests=[],priority="MEDIUM",timeout=5,memory_limit=256)
+    with request.urlopen(request.Request(BASE+path,headers={"X-API-Key":A})) as resp:
+        assert "no-store" in resp.headers["Cache-Control"]
+    matches=call(f"/jobs?q={j.upper()}&status=COMPLETED&language=python")
+    assert len(matches)==1 and matches[0]["job_id"]==j
+    assert not ({"code","stdin","tests","stdout","stderr"} & matches[0].keys())
+    assert call(f"/jobs?q={j}",key=B)==[]
+    assert call(f"/jobs?q={j}&language=cpp")==[]
+    assert call(f"/jobs?q={j}&offset=1")==[]
+    assert call("/jobs?q=%25")==[]
+    print("PASS private request restore, cache headers and filtered history",flush=True)
+    assert any(t["job_id"]==j for t in call("/timeline")["attempts"])
+    assert j not in str(call("/timeline",key=B))
+    call("/timeline",key=None,status=401)
+    other = call("/jobs", payload, B, 202, idem)["job_id"]
+    assert other != j and wait(other,key=B)["stdout"] == "hello\n"
+    print("PASS isolation, concurrent retries, stdin and OpenAPI", flush=True)
+    job=submit("import time\nprint('early',flush=True)\ntime.sleep(6)\nprint('late')", timeout=9)
+    with request.urlopen(request.Request(BASE+"/jobs/"+job+"/events",headers={"X-API-Key":A}),timeout=12) as events:
+        assert any(b"early" in line for line in events)
+        assert call("/jobs/"+job)["status"] == "RUNNING"
+        call("/jobs/"+job+"/cancel",{})
+    time.sleep(.7)
+    assert wait(job)["status"] == "CANCELLED"
+    print("PASS stdout before completion and running cancellation", flush=True)
+    verdicts = [
+        ("print(int(input())*2)",[("2","4"),("7","15")],["Accepted","Wrong Answer"]),
+        ("print('ok')",[("","ok")],["Accepted"]),
+        ("import time;time.sleep(9)",[("","")],["TLE"]),
+        ("import sys; print('MemoryError',file=sys.stderr);sys.exit(137)",[("","")],["Runtime Error"]),
+        ("x = bytearray(256*1024*1024)",[("","")],["MLE"]),
+    ]
+    for code,cases,expected in verdicts:
+        r=wait(submit(code,tests=[dict(stdin=i,expected=o) for i,o in cases],
+                      timeout=1 if expected==["TLE"] else 5, memory_limit=64 if expected==["MLE"] else 256))
+        if expected in (["MLE"],["Runtime Error"]):
+            assert r["oom_killed"] is (expected==["MLE"]), r
+        assert r["cases"] == expected and r["verdict"]==expected[-1], r
+        job=r["job_id"]
+        assert call(f"/jobs/{job}/submission")["tests"]==[dict(stdin=i,expected=o) for i,o in cases]
+        assert call(f"/jobs?q={job}&verdict="+expected[-1].replace(" ","%20"))[0]["job_id"]==job
+        assert not call(f"/jobs?q={job}&verdict=unknown")
+    assert call("/jobs?limit=1")[0]!=call("/jobs?limit=1&offset=1")[0]
+    print("PASS Accepted, Wrong Answer, TLE, MLE and pagination",flush=True)
+    for lang,code in [("cpp",'#include <iostream>\nint main(){int x;std::cin>>x;std::cout<<x+1;}'),
+                      ("java",'public class Main {public static void main(String[] args){System.out.print(new java.util.Scanner(System.in).nextInt()+1);}}'),
+                      ("rust",'fn main(){let mut s=String::new();std::io::stdin().read_line(&mut s).unwrap();println!("{}",s.trim().parse::<i32>().unwrap()+1);} ')]:
+        x=call("/jobs",dict(language=lang,code=code,stdin="41\n",timeout=10,memory_limit=512),A,202)
+        out=wait(x["job_id"])
+        assert out["stdout"].strip()=="42", out
+    print("PASS stdin in C++, Java and Rust",flush=True)
+    # Use a disposable lab only. Fill the configured limit while one job runs.
+    blocker=submit("import time; time.sleep(6)",timeout=9)
+    wait(blocker,running=True)
+    ids=[submit("print(1)") for _ in range(7)]
+    call("/jobs",payload,A,429)
+    other=submit("print('separate')",key=B)
+    for x in ids+[blocker]:
+        call("/jobs/"+x+"/cancel",{})
+    assert wait(other,key=B)["status"]=="COMPLETED"
+    assert wait(submit("print(5)"))["stdout"]=="5\n"
+    # Exercise the same fixed-window Redis key without a noisy request flood.
+    minute=int(dc("exec","-T","redis","redis-cli","TIME").splitlines()[0])//60
+    bucket=f"cjr:write:guest:{minute}"
+    dc("exec","-T","redis","redis-cli","SET",bucket,"999999","EX","60")
+    try:
+        call("/jobs",payload,B,429)
+        assert wait(submit("print(6)"))["stdout"]=="6\n"
+    finally:
+        dc("exec","-T","redis","redis-cli","DEL",bucket)
+    print("PASS quota release and per-user Redis rate limit", flush=True)
+
+
+
+def check_aging_and_dlq():
+    assert os.environ.get("COMPOSE_PROJECT_NAME") in ("cjr-ci", "cjr-lab")
+    # Only mutate jobs created here, using their returned UUIDs.
+    blocker = submit("import time; time.sleep(3)", timeout=6)
+    wait(blocker, running=True)
+    low = submit("print(1)", priority="LOW")
+    high = submit("print(2)", priority="HIGH")
+    dc("exec", "-T", "redis", "redis-cli", "ZADD", "jobs:age", "1", low)
+    assert wait(high)["status"] == "COMPLETED"
+    assert call("/jobs/"+low)["started_at"] < call("/jobs/"+high)["started_at"]
+    print("PASS aged LOW ahead of new HIGH", flush=True)
+    seed = submit("print('redrive')")
+    wait(seed)
+    sql = "UPDATE jobs SET dlq_at=now(),status='FAILED' WHERE id='"+str(uuid.UUID(seed))+"'"
+    dc("exec", "-T", "postgres", "psql", "-U", "jobrunner", "-d", "jobrunner", "-c", sql)
+    assert seed in str(call("/jobs?status=DLQ&q="+seed))
+    assert seed in str(call("/dlq?limit=1&offset=0"))
+    assert seed not in str(call("/dlq", key=B))
+    call("/dlq/"+seed+"/redrive", {}, key=B, status=404)
+    call("/dlq/"+seed+"/redrive", {}, status=200)
+    assert wait(seed)["status"] == "COMPLETED"
+    print("PASS owner-only DLQ listing and redrive", flush=True)
+
+if __name__ == "__main__":
+    check()
+    check_aging_and_dlq()
