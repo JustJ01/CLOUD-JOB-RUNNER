@@ -5,7 +5,7 @@ Follow each job from a priority queue to a worker and inspect the result.
 The local stack uses Rust, Axum, PostgreSQL and Redis. It runs on a laptop
 without an AWS account or cloud credits.
 
-**[Interview walkthrough](DEMO.md) · [Local setup](#start-the-local-stack) · [API](#api) · [Operations](OPERATIONS.md) · [Measurements](benchmarks/README.md)**
+**[Code Arena](#code-arena) · [Interview walkthrough](DEMO.md) · [Local setup](#start-the-local-stack) · [API](#api) · [Operations](OPERATIONS.md) · [Measurements](benchmarks/README.md)**
 
 Each API key has an independent job history and quotas. Use the editor to
 supply standard input or test cases, watch live stdout, and cancel a running
@@ -19,11 +19,29 @@ load, crash recovery and the single-use Python pool under paced load.
 
 ![Cloud Job Runner showing the editor, queue and worker, output and recent jobs](showcase/preview.png)
 
+## Code Arena
+
+**Find the bug in your solution, then challenge a friend.** Open **Arena** in the
+[offline demo](showcase/index.html) for recorded runs, or use the
+[live Arena](http://localhost:8080/#arena) after starting the local stack.
+
+| Tool | Try it |
+|---|---|
+| [Break my code](showcase/arena.png) | Compare a fast solution with a reference on generated inputs. Seed 42 exposes a sign bug. The reducer gets the example down to `-6`. |
+| [Code battles](showcase/battle.png) | Race a second local account on the same five tests. Watch both scores change while each player’s source stays private. |
+| [Big-O estimator](showcase/complexity.png) | Plot median program time at five input sizes and compare linear, linearithmic and quadratic fits. Startup and noise can make the result inconclusive. |
+| [Language race](showcase/race.png) | Edit four solutions, check their answers and compare program time and peak resident memory side by side. |
+
+To play a live match, sign in as `demo`, choose **Code battles → Create room**
+and copy the invite. Open it in a private window on the same computer and sign
+in as `guest`. Keep the live stack on localhost. See the
+[walkthrough](DEMO.md#find-a-bug-and-play-a-match) and [limits](OPERATIONS.md#code-arena).
+
 ## Try the scheduler
 
 1. **For an offline tour**, download [showcase/index.html](showcase/index.html)
-   and open the file in a browser. It includes seven recorded local examples
-   and a scheduling experiment. All code, fonts and results are bundled.
+   and open the file in a browser. It includes seven recorded local examples,
+   a scheduling experiment and four Arena replays. All assets are bundled.
    Replay mode accepts only preset examples.
 2. **For live execution**, [start the local stack](#start-the-local-stack),
    open [the playground](http://localhost:8080), sign in and change `fibonacci(10)`
@@ -130,11 +148,11 @@ To stop services and keep the job history, run
 
 ## API
 
-Use `X-API-Key` for all job, timeline, stats and DLQ routes. [OpenAPI JSON](http://localhost:8000/openapi.json)
+Use `X-API-Key` for all job, battle, timeline, stats and DLQ routes. [OpenAPI JSON](http://localhost:8000/openapi.json)
 and the health check are public on localhost. List endpoints accept `limit`
 (1–100) and `offset` (zero or more). Filter `/jobs` with `q` (part of a job ID),
 `language`, `status` (including `DLQ`) and `verdict`. Filters apply before paging. Send `Idempotency-Key` with submissions
-for safe client retries. See [input examples and verdicts](OPERATIONS.md#mini-judge-and-live-stdout).
+on `POST /jobs` for safe client retries. See [input examples and verdicts](OPERATIONS.md#mini-judge-and-live-stdout).
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -145,6 +163,10 @@ for safe client retries. See [input examples and verdicts](OPERATIONS.md#mini-ju
 | `GET` | `/jobs/:id/result` | Read status and output (`202` while pending) |
 | `POST` | `/jobs/:id/cancel` | Cancel a queued or locally running job |
 | `GET` | `/jobs/:id/events` | Receive live stdout snapshots over SSE |
+| `POST` | `/battles` | Create a room |
+| `POST` | `/battles/:id/join` | Join the second seat or reconnect |
+| `GET` | `/battles/:id` | Read the problem, both scores and winner as a member |
+| `POST` | `/battles/:id/submit` | Send `language` and `code` for the server-selected cases |
 | `GET` | `/timeline` | Latest 180 local attempts for this owner, including retries |
 | `GET` | `/stats` | Owner's job and DLQ statistics |
 | `GET` | `/health` | Check PostgreSQL and queue connectivity |

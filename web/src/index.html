@@ -28,6 +28,7 @@
   </a>
   <nav aria-label="Main">
     <a href="#playground"><i data-icon="CodeXml"></i>Playground</a>
+    <a href="#arena"><i data-icon="Boxes"></i>Arena</a>
     <a href="#history"><i data-icon="History"></i>Job history</a>
     <a href="#workers"><i data-icon="Activity"></i>Workers</a>
     <a href="#system"><i data-icon="Workflow"></i>System</a>
@@ -95,6 +96,49 @@
       <div class="section-head"><h2>Recent jobs</h2><div class="spacer"></div><a href="#history">View all<i data-icon="ArrowRight"></i></a></div>
       <div class="card table" id="latest"></div>
     </section>
+  </section>
+  <section id="arena" hidden>
+    <div class="titlebar">
+      <h1>Code arena</h1>
+      <div class="segments" id="arena-tabs" role="group" aria-label="Choose an experiment">
+        <button data-game="stress">Break my code</button>
+        <button data-game="battle">Code battles</button>
+        <button data-game="growth">Big-O estimator</button>
+        <button data-game="race">Language race</button>
+      </div>
+    </div>
+    <div class="arena-intro">
+      <h2 id="task-title"></h2><p id="task-text"></p>
+      <div id="invitation" class="actions" hidden>
+        <button id="new-room" class="btn">New room</button>
+        <input id="room-link" aria-label="Local room link" readonly hidden>
+        <button id="copy-room" class="btn" hidden>Copy invite</button>
+        <small id="room-hint">Open the link in a private window and use the other local account.</small>
+      </div>
+    </div>
+    <div class="arena-layout">
+      <section class="card arena-source">
+        <div class="arena-bar">
+          <div id="file-tabs" aria-label="Editors" role="group"></div>
+          <select id="arena-lang" aria-label="Editor language"></select>
+          <button id="arena-reset" class="icon" aria-label="Reset current source" title="Reset current source"><i data-icon="RotateCcw"></i></button>
+        </div>
+        <div id="arena-editor"></div>
+        <div class="arena-controls">
+          <label id="seed-label">First seed <input id="seed" type="number" min="0" max="2147483600" value="42"></label>
+          <label id="round-label">Iterations <input id="rounds" type="number" min="1" max="10" value="4"></label>
+          <label id="race-label" hidden>N <input id="race-size" type="number" min="1" max="1000000" value="100000"></label>
+          <span id="arena-mode"></span>
+          <button class="btn primary" id="arena-run">Run test</button>
+        </div>
+      </section>
+      <section class="card arena-results">
+        <div class="arena-bar"><h2><i data-icon="Activity"></i><span id="report-name">Results</span></h2>
+          <small id="arena-state" role="status">Ready</small></div>
+        <div id="arena-output"></div>
+        <p id="arena-note"></p>
+      </section>
+    </div>
   </section>
   <section id="history" hidden>
     <div class="titlebar"><h1>Job history</h1><button class="btn" id="export"><i data-icon="Download"></i>Export CSV</button></div>

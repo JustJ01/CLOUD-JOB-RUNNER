@@ -7,7 +7,10 @@
     "build": "node build.mjs",
     "test": "node --test test/*.test.mjs",
     "record": "node record-race.mjs && node record.mjs",
+    "record:arena": "node record-arena.mjs",
     "test:replay": "node test/browser.mjs --offline",
+    "test:arena": "node test/arena.mjs",
+    "test:arena:offline": "node test/arena.mjs --offline",
     "test:live": "node test/browser.mjs",
     "format": "prettier --write src/*.js src/*.css test/*.mjs *.mjs"
   },

@@ -15,6 +15,28 @@ The startup scripts generate two 256-bit random keys on first use. The API reads
 
 Open a job and choose **Open in playground** to retrieve its submission, including source, stdin or test cases, priority, time and memory limits. `GET /jobs/{id}/submission` requires the owner’s API key and sends `Cache-Control: private, no-store`. Another account receives 404. Running the restored program creates a new job. The original result stays in history. Source held in an external artifact store may expire independently of the metadata.
 
+## Code Arena
+
+Live Arena uses the local Docker worker. Rebuild the language images with `./scripts/start.ps1` on first install or after changing the runners. The shared build context is `runners/`. For example, to rebuild Python alone, use `docker build -t cloud-job-runner-python:latest -f runners/python/Dockerfile runners`.
+
+### Workload limits
+
+The browser schedules stress tests, growth measurements and language races as ordinary `LOW` priority jobs. Keep the Arena view open. **Stop** halts new submissions and requests cancellation of active jobs. If the tab closes, already submitted jobs can finish. Use **Job history** to inspect them. Compose defaults to 8 active jobs and 60 submissions per minute per account. A busy account can receive HTTP 429. All tools share these limits with the playground.
+
+- **Break my code** feeds the generator one integer seed on stdin, then runs the fast and reference solutions on identical generator output. The seed increments each round. The browser waits for both solutions before generating another input. Ten rounds plus four optional reduction attempts cost at most 38 jobs, with at most two in flight. CRLF and trailing whitespace are normalized. Failed runs and truncated stdout do not count as mismatches. The reducer keeps shorter inputs that still yield different successful outputs. Verify that the shortest example it found obeys your problem's input rules. This heuristic cannot guarantee a global minimum.
+- **Big-O estimator** passes N on stdin for 1,000, 3,162, 10,000, 31,623 and 100,000. It runs each three times in sequence, plots the median and compares fits for `O(n)`, `O(n log n)` and `O(n²)` with a startup term. A weak signal or a poor fit yields an inconclusive result. Similar fits are flagged. This is a timing estimate for the supplied program and workload.
+- **Language race** submits four jobs together and checks each answer against the sum of squares modulo 1,000,000,007. Parallelism depends on the worker count. Only correct answers can win. A single sample per language is sensitive to host activity and runtime startup.
+
+The [local meter](runners/meter.c) reports `program_us` from a monotonic wall clock around program launch and execution. It includes interpreter or JVM startup and excludes compilation, container creation and queue time. `peak_kib` is the Linux `wait4` maximum resident set in KiB. It measures the program and is distinct from the container memory limit. Metrics can be absent for historical jobs or aborted launches. For multi-case judge results the values describe the last executed case. `output_truncated` flags stdout over the capture limit.
+
+### Private code battles
+
+Create a room with `POST /battles`. The invite is a local URL containing the room ID. Each player needs an independent account. The first other account to `POST /battles/{id}/join` takes the second seat. Joining again reconnects the same account. `GET /battles/{id}` returns the problem, sides, scores, verdicts and winner to members. The console polls every 700 ms during a match. Opponent source, program output, job IDs and account names are absent.
+
+`POST /battles/{id}/submit` accepts only `language` and `code`. The server fixes the five **Peak streak** tests, `MEDIUM` priority, a five-second timeout and 256 MiB limit. Each player may have one active attempt per room. Workers record passed cases against the current claim generation. The first accepted completion commits the winner in PostgreSQL. A later completion cannot replace it. The judge cases are part of the open-source demo and are visible in a player's own saved submission.
+
+Keep the API and console bound to loopback. Use two local browser profiles for live play. Share only the [standalone replay](showcase/index.html) with remote viewers.
+
 ## Runner results and retries
 
 Each [language runner](runners/) emits a JSON record on stdout. For example, a successful program printing `42` can produce the following record.

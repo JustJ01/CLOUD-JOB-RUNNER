@@ -138,6 +138,7 @@ fn launch(prefix: &str, language: &str, memory: i32, judge: bool) -> io::Result<
 
 fn failure(reason: String, retryable: bool) -> RunResult {
     RunResult {
+        usage: Usage::default(),
         oom_killed: None,
         status: "FAILED",
         stdout: String::new(),
@@ -200,7 +201,13 @@ async fn drive(job: &Job, db: &PgPool, runner: &mut Runner, input: &str) -> io::
         stderr: live,
     };
     let r = cloud_job_runner_execution::classify_runner_output(&output, &job.language);
+    let data = serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap_or_default();
     Ok(RunResult {
+        usage: Usage {
+            program_us: data["usage"]["program_us"].as_i64().filter(|v| *v >= 0),
+            peak_kib: data["usage"]["peak_kib"].as_i64().filter(|v| *v > 0),
+            truncated: data["output_truncated"].as_bool().unwrap_or(false),
+        },
         oom_killed: None,
         status: r.status,
         stdout: r.stdout.replace('\0', "�"),
@@ -292,7 +299,8 @@ fn verdict(r: &RunResult, expected: &str) -> &'static str {
         "MLE"
     } else if r.status != "COMPLETED" {
         "Runtime Error"
-    } else if r.stdout.replace("\r\n", "\n").trim_end() == expected.replace("\r\n", "\n").trim_end()
+    } else if !r.usage.truncated
+        && r.stdout.replace("\r\n", "\n").trim_end() == expected.replace("\r\n", "\n").trim_end()
     {
         "Accepted"
     } else {
@@ -318,6 +326,18 @@ pub(super) async fn judge(job: &Job, db: &PgPool, prefix: &str) -> (RunResult, V
         last = Some(result);
         if v != "Accepted" {
             break;
+        }
+        // Progress is tied to this claim. Stop before launching another case on cancellation.
+        let updated = sqlx::query(
+            "UPDATE jobs SET passed_cases=$3 WHERE id=$1 AND batch_nonce=$2 AND status='RUNNING'",
+        )
+        .bind(job.id)
+        .bind(job.batch_nonce)
+        .bind(verdicts.len() as i32)
+        .execute(db)
+        .await;
+        if !matches!(updated,Ok(ref r) if r.rows_affected()==1) {
+            return (failure("Claim no longer active".into(), true), vec![]);
         }
     }
     (last.unwrap(), verdicts)

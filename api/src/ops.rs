@@ -8,6 +8,10 @@ use utoipa::OpenApi;
 #[derive(OpenApi)]
 #[openapi(
     paths(
+        super::battles::create,
+        super::battles::status,
+        super::battles::join,
+        super::battles::submit,
         super::list_jobs,
         super::get_job,
         super::get_submission,
@@ -21,6 +25,7 @@ use utoipa::OpenApi;
         timeline
     ),
     components(schemas(
+        super::battles::Solution,
         JobDetail,
         JobResult,
         JobRequest,

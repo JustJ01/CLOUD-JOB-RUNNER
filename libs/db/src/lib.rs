@@ -77,6 +77,24 @@ pub fn migration_steps() -> Vec<&'static str> {
         "CREATE TABLE IF NOT EXISTS outbox (job_id UUID PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE, priority VARCHAR(8) NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())",
         "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS owner TEXT NOT NULL DEFAULT 'legacy', ADD COLUMN IF NOT EXISTS request_key TEXT, ADD COLUMN IF NOT EXISTS request_hash BYTEA, ADD COLUMN IF NOT EXISTS input_text TEXT NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS cases TEXT NOT NULL DEFAULT '[]', ADD COLUMN IF NOT EXISTS verdict TEXT, ADD COLUMN IF NOT EXISTS case_results TEXT, ADD COLUMN IF NOT EXISTS live_output TEXT NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS local_attempt BOOLEAN NOT NULL DEFAULT false",
         "CREATE UNIQUE INDEX IF NOT EXISTS jobs_user_request ON jobs(owner,request_key) WHERE request_key IS NOT NULL",
+        "CREATE TABLE IF NOT EXISTS battle_rooms (
+            id UUID PRIMARY KEY, host TEXT NOT NULL, guest TEXT, winner TEXT,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), CHECK (host <> guest))",
+        "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS battle_id UUID REFERENCES battle_rooms(id),
+             ADD COLUMN IF NOT EXISTS passed_cases INT NOT NULL DEFAULT 0,
+             ADD COLUMN IF NOT EXISTS program_us BIGINT,
+             ADD COLUMN IF NOT EXISTS peak_kib BIGINT,
+             ADD COLUMN IF NOT EXISTS output_truncated BOOLEAN NOT NULL DEFAULT FALSE",
+        "CREATE INDEX IF NOT EXISTS battle_attempts ON jobs(battle_id,owner,created_at DESC) WHERE battle_id IS NOT NULL",
+        "CREATE OR REPLACE FUNCTION award_battle() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+         BEGIN
+            UPDATE battle_rooms SET winner=NEW.owner
+              WHERE id=NEW.battle_id AND winner IS NULL AND NEW.owner IN (host,guest);
+            RETURN NEW;
+         END $$",
+        "CREATE OR REPLACE TRIGGER cjr_award AFTER UPDATE OF status ON jobs FOR EACH ROW
+          WHEN (NEW.battle_id IS NOT NULL AND NEW.status='COMPLETED' AND NEW.verdict='Accepted')
+          EXECUTE FUNCTION award_battle()",
         "CREATE INDEX IF NOT EXISTS jobs_user_history ON jobs(owner,created_at DESC,id DESC)",
         "CREATE INDEX IF NOT EXISTS jobs_user_active ON jobs(owner,status) WHERE status IN ('QUEUED','SCHEDULED','RUNNING')",
         "CREATE TABLE IF NOT EXISTS quota_fallback(bucket TEXT PRIMARY KEY, minute BIGINT NOT NULL, used BIGINT NOT NULL)",

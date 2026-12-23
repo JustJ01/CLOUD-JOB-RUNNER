@@ -138,7 +138,7 @@ Check "Redrive unknown job returns 404" $notFound
 # ----------------------------------------
 
 Write-Host "Setup: rebuilding python runner image (infra recovered)" -ForegroundColor Gray
-docker build -t cloud-job-runner-python:latest runners/python | Out-Null
+docker build -t cloud-job-runner-python:latest -f runners/python/Dockerfile runners | Out-Null
 if ($LASTEXITCODE -ne 0) {
     throw "failed to rebuild python runner image"
 }
@@ -208,7 +208,7 @@ finally {
         $exists = docker images -q cloud-job-runner-python:latest
         if (-not $exists) {
             Write-Host "Restore: rebuilding python runner image..." -ForegroundColor Gray
-            docker build -t cloud-job-runner-python:latest runners/python | Out-Null
+            docker build -t cloud-job-runner-python:latest -f runners/python/Dockerfile runners | Out-Null
         }
     }
     docker compose start worker | Out-Null

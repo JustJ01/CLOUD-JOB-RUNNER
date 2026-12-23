@@ -28,6 +28,8 @@ def call(path, data=None, key=A, status=200, idem=None):
     with r:
         text = r.read().decode()
         assert r.status == status, (path, r.status, text[:250])
+        if r.headers.get_content_type() == "text/plain" and status >= 400:
+            return text
         return json.loads(text)
 
 
@@ -129,6 +131,7 @@ def check():
         x=call("/jobs",dict(language=lang,code=code,stdin="41\n",timeout=10,memory_limit=512),A,202)
         out=wait(x["job_id"])
         assert out["stdout"].strip()=="42", out
+        assert out["program_us"]>0 and out["peak_kib"]>0 and not out["output_truncated"]
     print("PASS stdin in C++, Java and Rust",flush=True)
     # Use a disposable lab only. Fill the configured limit while one job runs.
     blocker=submit("import time; time.sleep(6)",timeout=9)
@@ -176,6 +179,43 @@ def check_aging_and_dlq():
     assert wait(seed)["status"] == "COMPLETED"
     print("PASS owner-only DLQ listing and redrive", flush=True)
 
+def check_arena():
+    room = call("/battles", {})
+    base = "/battles/" + room["id"]
+    code = "a=list(map(int,input().split()))\nprint(max(sum(a[i:j]) for i in range(len(a)) for j in range(i+1,len(a)+1)))"
+    request_body = dict(language="python",code=code)
+    assert not room["ready"] and room["total"] == 5
+    call(base,key=None,status=401)
+    call(base,key=B,status=404)
+    call(base+"/submit",request_body,status=409)
+    assert not call(base+"/join",{})["ready"]
+    assert call(base+"/join",{},B)["side"]=="guest"
+    assert call(base+"/join",{},B)["side"]=="guest"
+    call(base+"/submit",dict(request_body,tests=[]),B,422)
+
+    def send(key):
+        return call(base+"/submit",request_body,key,202)["job_id"]
+
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        first, second = pool.map(send, [A,B])
+    call(base+"/submit",request_body,A,409)
+    call("/jobs/"+first+"/submission",key=B,status=404)
+    call("/jobs/"+second+"/submission",key=A,status=404)
+    assert wait(first)["verdict"]=="Accepted"
+    winner = call(base)["winner"]
+    assert wait(second,key=B)["verdict"]=="Accepted"
+    state = call(base,key=B)
+    assert winner in ("host","guest") and state["winner"] == winner
+    for side in ("host","guest"):
+        assert state[side]==dict(status="Accepted",passed=5)
+    assert first not in str(state) and second not in str(state) and "code" not in state
+    call(base+"/submit",request_body,B,409)
+    capped=wait(submit("print('a'*66000)"))
+    assert capped["output_truncated"] and capped["program_us"]>0 and capped["peak_kib"]>0
+    print("PASS concurrent battle, fixed winner, private progress, time, memory and truncation",flush=True)
+
+
 if __name__ == "__main__":
     check()
     check_aging_and_dlq()
+    check_arena()

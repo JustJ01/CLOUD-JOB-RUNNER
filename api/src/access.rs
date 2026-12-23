@@ -139,7 +139,10 @@ pub async fn authenticate(
         .map(|(_, name)| Tenant(name.clone()))
         .ok_or(ApiError::Unauthorized)?;
     let submit = request.method() == "POST"
-        && (request.uri().path() == "/jobs" || request.uri().path().ends_with("/redrive"));
+        && (request.uri().path() == "/jobs"
+            || request.uri().path().ends_with("/redrive")
+            || request.uri().path().ends_with("/submit")
+            || request.uri().path() == "/battles");
     state.access.limit(&state.db, &tenant.0, submit).await?;
     request.headers_mut().remove("x-api-key");
     request.extensions_mut().insert(tenant);

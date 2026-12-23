@@ -1,4 +1,5 @@
 mod access;
+mod battles;
 mod ops;
 use access::{Access, Tenant};
 use axum::{extract::Query, http::HeaderMap, Extension};
@@ -70,6 +71,9 @@ struct JobAccepted {
 }
 
 struct OutputRow {
+    program_us: Option<i64>,
+    peak_kib: Option<i64>,
+    output_truncated: bool,
     oom_killed: Option<bool>,
     verdict: Option<String>,
     case_results: Option<String>,
@@ -86,6 +90,9 @@ impl<'r> FromRow<'r, PgRow> for OutputRow {
     fn from_row(row: &'r PgRow) -> Result<Self, sqlx::Error> {
         Ok(Self {
             id: row.try_get("id")?,
+            program_us: row.try_get("program_us")?,
+            peak_kib: row.try_get("peak_kib")?,
+            output_truncated: row.try_get("output_truncated")?,
             oom_killed: row.try_get("oom_killed")?,
             verdict: row.try_get("verdict")?,
             case_results: row.try_get("case_results")?,
@@ -142,6 +149,9 @@ const METADATA: &str = "SELECT id, verdict, status, language, priority, timeout_
 
 #[derive(Serialize, ToSchema)]
 struct JobResult {
+    program_us: Option<i64>,
+    peak_kib: Option<i64>,
+    output_truncated: bool,
     oom_killed: Option<bool>,
     verdict: Option<String>,
     cases: Vec<String>,
@@ -284,6 +294,16 @@ async fn create_job(
     headers: HeaderMap,
     Json(input): Json<JobRequest>,
 ) -> Result<(StatusCode, Json<JobAccepted>), ApiError> {
+    enqueue(state, owner, headers, input, None).await
+}
+
+async fn enqueue(
+    state: AppState,
+    owner: String,
+    headers: HeaderMap,
+    input: JobRequest,
+    room: Option<Uuid>,
+) -> Result<(StatusCode, Json<JobAccepted>), ApiError> {
     let started = std::time::SystemTime::now();
     if input.stdin.len() > 65536
         || input.tests.len() > 8
@@ -343,6 +363,9 @@ async fn create_job(
     let hash = Sha256::digest(serde_json::to_vec(&input).map_err(|_| ApiError::Internal)?).to_vec();
     let mut tx = state.db.begin().await?;
     access::lock(&mut tx, &owner).await?;
+    if let Some(id) = room {
+        battles::reserve(&mut tx, id, &owner).await?;
+    }
     if let Some(k) = key {
         if let Some((id, stored)) = sqlx::query_as::<_, (Uuid, Vec<u8>)>(
             "SELECT id,request_hash FROM jobs WHERE owner=$1 AND request_key=$2",
@@ -384,8 +407,8 @@ async fn create_job(
     // Transactional outbox: job row + outbox row commit atomically, so a
     // queue failure below can never strand a QUEUED job without a message.
     let staged = async {
-        sqlx::query("INSERT INTO jobs (id, status, language, code, code_storage_key, priority, timeout_seconds, memory_limit_mb,owner,request_key,request_hash,input_text,cases) VALUES ($1, 'QUEUED', $2, $3, $4, $5, $6, $7,$8,$9,$10,$11,$12)")
-            .bind(id).bind(&input.language).bind(inline_code).bind(&code_storage_key).bind(&input.priority).bind(input.timeout).bind(input.memory_limit).bind(&owner).bind(key).bind(hash).bind(&input.stdin).bind(cases)
+        sqlx::query("INSERT INTO jobs (id, status, language, code, code_storage_key, priority, timeout_seconds, memory_limit_mb,owner,request_key,request_hash,input_text,cases,battle_id) VALUES ($1, 'QUEUED', $2, $3, $4, $5, $6, $7,$8,$9,$10,$11,$12,$13)")
+            .bind(id).bind(&input.language).bind(inline_code).bind(&code_storage_key).bind(&input.priority).bind(input.timeout).bind(input.memory_limit).bind(&owner).bind(key).bind(hash).bind(&input.stdin).bind(cases).bind(room)
             .execute(&mut *tx).await?;
         sqlx::query("INSERT INTO outbox (job_id, priority) VALUES ($1, $2)")
             .bind(id)
@@ -605,7 +628,7 @@ async fn get_result(
     Extension(Tenant(owner)): Extension<Tenant>,
     Path(id): Path<Uuid>,
 ) -> Result<Response, ApiError> {
-    let job = sqlx::query_as::<_, OutputRow>("SELECT id,oom_killed,verdict,case_results,status,exit_code,stdout,stderr,stdout_storage_key,stderr_storage_key FROM jobs WHERE id=$1 AND owner=$2")
+    let job = sqlx::query_as::<_, OutputRow>("SELECT id,program_us,peak_kib,output_truncated,oom_killed,verdict,case_results,status,exit_code,stdout,stderr,stdout_storage_key,stderr_storage_key FROM jobs WHERE id=$1 AND owner=$2")
         .bind(id).bind(&owner).fetch_optional(&state.db).await.map_err(|_| ApiError::Internal)?.ok_or(ApiError::NotFound)?;
     let terminal = matches!(
         job.status.as_str(),
@@ -635,6 +658,9 @@ async fn get_result(
             StatusCode::ACCEPTED
         }),
         Json(JobResult {
+            program_us: job.program_us,
+            peak_kib: job.peak_kib,
+            output_truncated: job.output_truncated,
             oom_killed: job.oom_killed,
             verdict: job.verdict,
             cases: job
@@ -871,6 +897,10 @@ async fn main() {
         .route("/dlq/:id/redrive", post(redrive_job))
         .route("/jobs/:id/events", get(ops::events))
         .route("/timeline", get(ops::timeline))
+        .route("/battles", post(battles::create))
+        .route("/battles/:id", get(battles::status))
+        .route("/battles/:id/join", post(battles::join))
+        .route("/battles/:id/submit", post(battles::submit))
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             access::authenticate,

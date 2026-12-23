@@ -44,7 +44,14 @@ impl<'r> FromRow<'r, PgRow> for Job {
     }
 }
 
+#[derive(Default)]
+struct Usage {
+    program_us: Option<i64>,
+    peak_kib: Option<i64>,
+    truncated: bool,
+}
 struct RunResult {
+    usage: Usage,
     oom_killed: Option<bool>,
     status: &'static str,
     exit_code: Option<i32>,
@@ -351,7 +358,7 @@ async fn claim_job(db: &PgPool, id: Uuid, local: bool) -> Result<Option<Job>, sq
     // nonce bump mints a fresh claim generation for Batch submission
     // idempotency (see batch_nonce in libs/db).
     let result = sqlx::query_as::<_, Job>(
-        "UPDATE jobs SET status='RUNNING', started_at=NOW(), batch_nonce = batch_nonce + 1,local_attempt=$2,live_output='',worker_id=$3,oom_killed=NULL,
+        "UPDATE jobs SET status='RUNNING', started_at=NOW(), batch_nonce = batch_nonce + 1,local_attempt=$2,live_output='',worker_id=$3,oom_killed=NULL,passed_cases=0,program_us=NULL,peak_kib=NULL,output_truncated=FALSE,
          batch_submitted_at=NULL, executor_token=NULL, executor_lease_until=NULL
          WHERE id=$1 AND status='QUEUED'
                    RETURNING id,language,code,priority,timeout_seconds,memory_limit_mb,retry_count,code_storage_key,batch_nonce,input_text,cases",
@@ -393,6 +400,7 @@ async fn handle_job(
         }
         Err(error) => (
             RunResult {
+                usage: Usage::default(),
                 oom_killed: None,
                 status: "FAILED",
                 exit_code: None,
@@ -478,7 +486,7 @@ async fn handle_job(
         JobOutcome::Final => {
             let (inline_stdout, inline_stderr, stdout_key, stderr_key) =
                 split_outputs(storage, job.id, &mut result).await;
-            sqlx::query("UPDATE jobs SET status=$2, exit_code=$3, stdout=$4, stderr=$5, completed_at=NOW(), stdout_storage_key=$6, stderr_storage_key=$7,verdict=$8,case_results=$9,live_output='',oom_killed=$11 WHERE id=$1 AND status='RUNNING' AND batch_nonce=$10").bind(job.id).bind(result.status).bind(result.exit_code).bind(inline_stdout).bind(inline_stderr).bind(stdout_key).bind(stderr_key).bind(verdicts.last().copied()).bind(serde_json::to_string(&verdicts).unwrap()).bind(job.batch_nonce).bind(result.oom_killed).execute(db).await?;
+            sqlx::query("UPDATE jobs SET status=$2, exit_code=$3, stdout=$4, stderr=$5, completed_at=NOW(), stdout_storage_key=$6, stderr_storage_key=$7,verdict=$8,case_results=$9,live_output='',oom_killed=$11,program_us=$12,peak_kib=$13,output_truncated=$14 WHERE id=$1 AND status='RUNNING' AND batch_nonce=$10").bind(job.id).bind(result.status).bind(result.exit_code).bind(inline_stdout).bind(inline_stderr).bind(stdout_key).bind(stderr_key).bind(verdicts.last().copied()).bind(serde_json::to_string(&verdicts).unwrap()).bind(job.batch_nonce).bind(result.oom_killed).bind(result.usage.program_us).bind(result.usage.peak_kib).bind(result.usage.truncated).execute(db).await?;
         }
     }
     Ok(())

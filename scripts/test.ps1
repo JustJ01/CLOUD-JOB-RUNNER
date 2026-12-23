@@ -756,7 +756,7 @@ if ($Test -eq "all" -or $Test -eq "java") {
 
         Write-Host "Test: Java Support" -ForegroundColor Yellow
         Write-Host "  SKIP: Java image not built yet" -ForegroundColor Yellow
-        Write-Host "  Run: docker build -t cloud-job-runner-java:latest runners/java" -ForegroundColor Yellow
+        Write-Host "  Run: docker build -t cloud-job-runner-java:latest -f runners/java/Dockerfile runners" -ForegroundColor Yellow
         Write-Host ""
     }
     else {

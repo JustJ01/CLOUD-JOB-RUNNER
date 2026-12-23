@@ -69,7 +69,7 @@ if [ "${CJR_STREAM:-}" = 1 ]; then
     mkfifo "$workdir/stream"
     tee "$USER_OUT" <"$workdir/stream" >&2 &
     reader=$!
-    java -cp "$workdir" Main >"$workdir/stream" 2>"$USER_ERR"
+    cjr-meter java -cp "$workdir" Main 3>"$workdir/usage" >"$workdir/stream" 2>"$USER_ERR"
     USER_EXIT=$?
     wait "$reader"
 else
@@ -88,6 +88,8 @@ RESULT_JSON=$(cat <<EOF
   "runner_status": "success",
   "compilation_failed": false,
   "user_exit_code": $USER_EXIT,
+  "usage": $(if [ -s "$workdir/usage" ]; then cat "$workdir/usage"; else printf null; fi),
+  "output_truncated": $(if [ "$(wc -c < "$USER_OUT")" -gt 65536 ]; then printf true; else printf false; fi),
   "stdout": $(tail -c 65536 "$USER_OUT" | jq -Rs .),
   "stderr": $(tail -c 65536 "$USER_ERR" | jq -Rs .),
   "execution_time_ms": $EXEC_TIME,

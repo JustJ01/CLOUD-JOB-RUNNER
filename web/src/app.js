@@ -1,3 +1,4 @@
+import { setupArena } from "./arena.js";
 import { setupHistory } from "./history.js";
 import { judgeReport } from "./judge.js";
 import { setupWorkers } from "./workers.js";
@@ -541,6 +542,12 @@ async function inspect(id) {
       ["Priority", title(j.priority)],
       ["Queue wait", waiting(j)],
       ["Runtime", runtime(j)],
+      ...(result?.program_us != null
+        ? [["Program time", (result.program_us / 1000).toFixed(3) + " ms"]]
+        : []),
+      ...(result?.peak_kib
+        ? [["Peak RSS", (result.peak_kib / 1024).toFixed(2) + " MiB"]]
+        : []),
       ["Time limit", j.timeout + " s"],
       ["Memory limit", j.memory_limit + " MB"],
       ["Retries", j.retry_count],
@@ -681,22 +688,27 @@ function guide() {
   <p>Choose Judge a wrong answer. Open the output ID to compare the expected and actual values. In live mode, remove abs() and run the same cases again.</p>
   <h3>3. Explain the architecture</h3>
   <p>${replay ? "Replay Priority race to see why high priority starts before low priority. Job history shows the seven individual examples." : "Pick Priority race from Examples. A short job occupies the worker while three priorities line up. Watch which job starts first."} Open System to explore each service.</p>
-  <h3>4. Compare worker counts</h3>
+  <h3>4. Find the bug and challenge a friend</h3>
+  <p>Open Arena. Start with Break my code, compare the two answers, then try Code battles. For live rooms use a second local browser profile signed in as guest. The recorded versions work offline.</p>
+  <h3>5. Compare worker counts</h3>
   <p>Open Workers. Compare 1, 2 and 4 workers in the k6 recordings, select a bar and replay the measured worker crash. Live mode also lets you submit a batch using your own quota.</p>
   <div class="actions"><a class="btn primary" id="learn" href="#system">Explore system ${icon("ArrowRight")}</a><a class="btn" id="past" href="#history">Job history</a></div>`,
   );
   $("#learn").onclick = $("#past").onclick = () => dialog.close();
 }
 function navigate() {
-  const route = location.hash.slice(1);
-  tab = ["history", "workers", "system"].includes(route) ? route : "playground";
-  for (const name of ["playground", "history", "workers", "system"])
+  const route = location.hash.slice(1).split("/")[0];
+  tab = ["arena", "history", "workers", "system"].includes(route)
+    ? route
+    : "playground";
+  for (const name of ["playground", "arena", "history", "workers", "system"])
     $("#" + name).hidden = tab !== name;
   $$("nav a").forEach((link) => {
     if (link.hash === "#" + tab) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   });
   workerView(tab === "workers");
+  arenaView(tab === "arena");
   if (tab === "history") refreshHistory();
   document.title = "Cloud Job Runner · " + $("nav a[aria-current]").textContent;
   menuOpen(false);
@@ -791,8 +803,9 @@ async function race() {
     }
   };
 }
-let workerView;
+let workerView, arenaView;
 function init() {
+  arenaView = setupArena({ replay, refresh, inspect, toast });
   workerView = setupWorkers({ replay, inspect, refresh });
   refreshHistory = setupHistory({
     recordings: replay ? records.map((r) => r.job) : null,

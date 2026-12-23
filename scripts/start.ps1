@@ -15,7 +15,7 @@ try {
             docker image inspect --format '{{.Id}}' $image | Out-Null
             if ($LASTEXITCODE) { throw "Missing $image. Run ./scripts/start.ps1 without -Quick." }
         } else {
-            docker build -t $image "runners/$lang"
+            docker build -t $image -f "runners/$lang/Dockerfile" runners
             if ($LASTEXITCODE) { throw "Failed to build $lang runner." }
         }
     }

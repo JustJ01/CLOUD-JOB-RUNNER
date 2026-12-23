@@ -3,3 +3,5 @@
 *.mjs text eol=lf
 *.js text eol=lf
 *.yml text eol=lf
+# The offline build embeds editor snippets whose template literals include indentation.
+showcase/index.html text eol=lf linguist-generated=true whitespace=-blank-at-eol
