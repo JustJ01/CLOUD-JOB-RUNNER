@@ -4,8 +4,7 @@ RUN gcc -O2 -static -o /meter /meter.c
 
 FROM eclipse-temurin:21-jdk-alpine
 
-# Install bash and jq for JSON generation
-RUN apk add --no-cache bash jq
+RUN apk upgrade --no-cache && apk add --no-cache bash jq
 
 COPY --from=meter /meter /usr/local/bin/cjr-meter
 COPY local.sh /local.sh

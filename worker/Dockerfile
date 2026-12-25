@@ -17,7 +17,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,targe
     cargo build --locked --release -j 1 -p cloud-job-runner-worker && \
     cp /app/target/release/cloud-job-runner-worker /app/bin-worker
 
-FROM docker:29.8.1-cli AS docker-cli
+FROM docker:29.10.2-cli AS docker-cli
 
 FROM debian:bookworm-slim
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt

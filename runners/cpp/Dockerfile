@@ -2,10 +2,11 @@ FROM gcc:14-bookworm AS meter
 COPY meter.c /meter.c
 RUN gcc -O2 -static -o /meter /meter.c
 
-FROM gcc:14-bookworm
+FROM debian:trixie-slim
 
-# Install jq for JSON generation
-RUN apt-get update && apt-get install -y jq && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get upgrade -y \
+    && apt-get install -y --no-install-recommends g++ jq \
+    && rm -rf /var/lib/apt/lists/*
 
 COPY --from=meter /meter /usr/local/bin/cjr-meter
 COPY local.sh /local.sh
