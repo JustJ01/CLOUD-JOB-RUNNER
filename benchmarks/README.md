@@ -1,6 +1,6 @@
 # Local benchmark results
 
-On 25 December 2026 the runner completed **5,400 verified Python jobs in 18 trials** on Docker Desktop. Each of the six configurations had three 300-job trials with zero retries and zero HTTP failures. The tables give the median of each metric across the three runs, including the median of the three per-run p95s. See the [raw measurements](runs/), [medians](medians.json) and [excluded runs](#failed-and-interrupted-runs).
+The [measured revision](https://github.com/JustJ01/CLOUD-JOB-RUNNER/commit/493553d0b94b15ecc96f717f1814c61a612299c7) completed **5,400 verified Python jobs in 18 trials** on Docker Desktop. Each of the six configurations had three 300-job trials with zero retries and zero HTTP failures. The tables give the median of each metric across the three runs, including the median of the three per-run p95s. See the [raw measurements](runs/), [medians](medians.json) and [excluded runs](#failed-and-interrupted-runs).
 
 ## Worker scaling
 
@@ -54,13 +54,13 @@ A scratch file written by the fast solution survived into its next iteration. A 
 - [k6](../scripts/load.js) submitted `print(sum(range(10000)))`, polled every 100 ms, and required COMPLETED and exactly `49995000` plus a newline. Throughput divides verified jobs by the k6 run duration. End-to-end time covers submission through retrieval on the host. The pacing sleep counts toward throughput and occurs after the latency measurement.
 - A temporary trigger in the lab recorded Linux uptime at insert, claim and completion with 10 ms resolution. Execution includes container startup, running the code and finalization. Guest time and host time can advance at different rates, particularly on a busy VM. Percentiles from different distributions cannot be added.
 - [Trial order](../scripts/study.py) varies between rounds. Each condition has a warm-up job outside the timed sample. In each JSON, `attempts` lists enqueue, claim and completion milliseconds relative to the first enqueue, an anonymous worker number and a retry count. `cpu_samples` lists elapsed seconds, VM busy percent and k6 percent of one core. A missing final k6 CPU sample means the process had already exited.
-- The **Workers** replay uses the trial with median throughput for each worker count. It shows actual intervals from that one run. The summary cards use medians calculated separately for each metric. The [small pilot runs](pilots/) are preserved separately and excluded from these medians.
+- The **Workers** replay uses the trial with median throughput for each worker count. It shows actual intervals from that one run. The summary cards use medians calculated separately for each metric.
 
 ## Failed and interrupted runs
 
 - In an [earlier one-worker attempt](one-incomplete.json), k6 verified 122 of 300 results before job deadlines and HTTP 429 responses caused the trial to fail. The VM showed high disk I/O pressure during the backlog. The measurements do not establish a single cause.
 - A retry completed one trial before the session was interrupted during the next trial. After Docker restarted, the guest reported 4 KiB less RAM, so the configuration guard rejected the checkpoint. All 18 reported trials started from scratch with the same workload, 45-second deadline and success thresholds.
-- [Cold](cold-incomplete.json) and [warm](warm-incomplete.json) incomplete trials and [pilots](pilots/) predate the timing changes. They are excluded. Complete trials alone cannot estimate availability.
+- Earlier pilots and incomplete trials predate the timing changes and are excluded. Complete trials alone cannot estimate availability.
 
 ## Reproduce locally
 

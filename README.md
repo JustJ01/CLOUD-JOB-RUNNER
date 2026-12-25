@@ -2,8 +2,7 @@
 
 Run Python, Rust, C++ and Java programs in disposable Docker containers.
 Follow each job from a priority queue to a worker and inspect the result.
-The local stack uses Rust, Axum, PostgreSQL and Redis. It runs on a laptop
-without an AWS account or cloud credits.
+The complete stack runs on a laptop with Rust, Axum, PostgreSQL, Redis and Docker.
 
 **[Code Arena](#code-arena) · [Interview walkthrough](DEMO.md) · [Local setup](#start-the-local-stack) · [API](#api) · [Operations](OPERATIONS.md) · [Measurements](benchmarks/README.md)**
 
@@ -69,32 +68,27 @@ HTML file. The live worker controls the selected Docker daemon. Keep it private.
 ## Architecture
 
 ```text
-client -> Axum API -> PostgreSQL job + outbox
-                         |
-                         v
-                  Redis or SQS queue
-                         |
-                         v
-                 worker atomic claim
-                    |             |
-              local Docker     AWS Batch
-                runners         executor
-                    |             |
-                    +------> PostgreSQL / S3 result
+Browser or API client
+        |
+        v
+    Axum API  -----------> PostgreSQL (jobs, outbox, attempts, results)
+        |                     |                ^
+        | fast publish        | outbox relay   | claim, heartbeat, result
+        v                     v                |
+    Redis priority queues  -----------> Rust worker
+                                               |
+                                               v
+                                     Disposable Docker runners
 ```
 
 - `web`: responsive CodeMirror playground, live status, searchable job history,
   scheduling demo, dead-letter controls and a standalone recorded tour.
 - `api`: validation, job/status/result endpoints, cancellation, DLQ redrive,
   statistics, health checks, and an outbox relay.
-- `worker`: recoverable dequeue, atomic job claiming, local execution or
-  Batch submission, retry/DLQ policy, orphan recovery, retention, and a
-  second outbox relay.
-- `executor`: leased/idempotent AWS Batch execution path.
-- `libs/db`: idempotent schema migrations and operational indexes.
-- `libs/queue`: Redis and SQS queue implementations.
-- `libs/storage`: PostgreSQL-inline and S3 artifact implementations.
-- `libs/execution`: shared runner contract and failure classification.
+- `worker` handles claims, execution, retries, orphan recovery, retention and outbox delivery.
+- `libs/db` holds PostgreSQL migrations, indexes and trace reporting.
+- `libs/queue` implements Redis priority lanes, aging and delivery recovery.
+- `libs/execution` classifies runner results and failures.
 - `runners`: isolated language images and their structured-result scripts.
 
 ## Reliability and security
@@ -102,12 +96,12 @@ client -> Axum API -> PostgreSQL job + outbox
 - Job creation, redrive, retries, and orphan recovery use a transactional
   outbox, so a queue outage does not strand a `QUEUED` row.
 - Redis dequeues move jobs to recoverable processing lists before the
-  database claim. SQS uses visibility timeouts. Duplicate deliveries collapse
-  through the conditional PostgreSQL claim.
-- Batch executors acquire a per-attempt database token and lease. Concurrent
-  or stale executors cannot finalize the same job.
-- Infrastructure failures retry and eventually enter the DLQ; compilation,
-  runtime, timeout, and resource-limit failures are final user outcomes.
+  database claim. A conditional update prevents duplicate deliveries from
+  starting the same queued job twice.
+- Every claim increments a generation counter. A restarted worker can claim
+  a recovered job without accepting delayed writes from the previous attempt.
+- Infrastructure failures retry and eventually enter the DLQ. Compilation,
+  runtime, timeout and resource-limit failures are final user outcomes.
 - Local runners have no network, a read-only root filesystem, no Linux
   capabilities, `no-new-privileges`, PID/CPU/memory limits, and bounded tmpfs.
 - A local judge compiles once per attempt. Each case gets a fresh container
@@ -200,7 +194,7 @@ Invoke-RestMethod -Headers $headers "http://localhost:8000/jobs/$($job.job_id)/r
 
 Accepted limits default to 1-10 seconds, 64-512 MB, and at most 100,000
 source bytes. Priorities are `HIGH`, `MEDIUM`, and `LOW`. Local Docker enforces
-the requested memory limit. Batch uses the job definition's memory setting.
+the requested memory limit.
 
 ## Verification
 
@@ -256,11 +250,16 @@ For the Rust workspace, run
 cargo fmt --all -- --check
 cargo test --workspace --all-features --all-targets -j 1
 cargo clippy --workspace --all-features --all-targets -j 1 -- -D warnings
+cargo install cargo-audit --locked
+cargo audit
 ```
 
-Run the integration suites on a disposable local Docker stack. Before
-`scripts/test-executor.ps1`, build its separate image with
-`docker build -f executor/Dockerfile -t cloud-job-runner-executor:local .`
+The SQLx lockfile includes two dependencies of optional drivers. The
+[Cargo Audit configuration](.cargo/audit.toml) lists the two advisory
+exceptions. CI checks every target and fails if `rsa` or `libsqlite3-sys`
+enters the active dependency graph.
+
+Run the integration suites on a disposable local Docker stack.
 
 | Script | Coverage |
 |---|---|
@@ -272,43 +271,28 @@ Run the integration suites on a disposable local Docker stack. Before
 | `scripts/test-failure-semantics.ps1` | user vs infrastructure failures |
 | `scripts/test-dlq.ps1` | dead-letter and redrive behavior |
 | `scripts/test-dlq-retention.ps1` | DLQ statistics and expiry |
-| `scripts/test-executor.ps1` | Batch executor contract locally |
-| `scripts/test-s3-storage.ps1` | S3 artifact behavior |
+| `scripts/test-judge-recovery.py` | Worker loss, retry exhaustion and container cleanup |
+| `scripts/test-stress-lifecycle.py` | Heartbeats, cancellation and scratch state |
 
 ## Configuration
 
-See `.env.example` for runtime settings. The local Compose file supplies
-working PostgreSQL and Redis defaults. Notable selectors are:
+[`.env.example`](.env.example) lists the settings. Compose connects the API
+and worker to the same PostgreSQL database and Redis queue. Source code,
+inputs, outputs and metadata live in PostgreSQL. The browser uses port 8080
+and the API listens on port 8000. Both ports bind to the local machine.
 
-- `QUEUE_BACKEND=redis|sqs`
-- `STORAGE_BACKEND=local|s3`
-- `EXECUTION_MODE=local|batch-submit`
-- `SERVER_ADDR=0.0.0.0:8000`
-- `MAX_RETRIES`, `REAPER_STALE_SECONDS`
-- `DLQ_RETENTION_DAYS`, `DLQ_PURGE_INTERVAL_SECONDS`
-- `OUTBOX_RELAY_INTERVAL_SECONDS`, `OUTBOX_RELAY_AGE_SECONDS`
-- `BATCH_MAX_ATTEMPTS` (must equal the Batch retry strategy; default 3)
+- `MAX_ACTIVE_JOBS`, `REQUESTS_PER_MINUTE` and `SUBMISSIONS_PER_MINUTE` control per-user quotas.
+- `PRIORITY_AGING_SECONDS` controls when a waiting job can override priority.
+- `MAX_RETRIES` and `REAPER_STALE_SECONDS` control retry and recovery behavior.
+- `DLQ_RETENTION_DAYS` and `DLQ_PURGE_INTERVAL_SECONDS` control retention.
+- `WARM_POOL=1` enables single-use Python containers prepared in advance.
 
-AWS adapters are compile-time features:
-
-```powershell
-cargo build -p cloud-job-runner-api --features "s3 sqs"
-cargo build -p cloud-job-runner-worker --features "s3 sqs batch"
-cargo build -p cloud-job-runner-executor --features s3
-```
-
-The [AWS guide](AWS_MIGRATION_GUIDE.md) covers temporary credentials, the
-Compose override, the four FIFO queues, and the Batch command mapping.
-
+When upgrading an existing local installation, stop the stack, keep the
+PostgreSQL volume and run a full build with `./scripts/start.ps1`. The API and
+worker upgrade the existing claim counter on startup. No database reset is needed.
 ## Scope boundaries
 
 The live service is for trusted users on a private machine. Isolation of job histories
 and API budgets does not protect a shared Docker daemon from a compromised worker.
 Keep the worker socket private. Opening a submission reads its saved source and test inputs using your
-API key. For external storage this requires the original artifact to remain
-available. Treat the key as access to all of your submissions.
-
-AWS adapters are optional. The [deployment plan](AWS_MIGRATION_GUIDE.md)
-documents the private ECS and Batch path and its remaining work. AWS tests
-can incur charges. Run trusted samples only on Batch until the executor's
-credentials, role and network are isolated from submitted programs.
+API key. Treat it as access to all of your submissions.

@@ -248,9 +248,9 @@ async fn drive(
                 let active=if dirty {
                   dirty=false;
                   let text=String::from_utf8_lossy(&live).replace('\0',"�");
-                  sqlx::query("UPDATE jobs SET live_output=$3 WHERE id=$1 AND batch_nonce=$2 AND status='RUNNING'").bind(job.id).bind(job.batch_nonce).bind(text).execute(db).await.map(|r|r.rows_affected()==1)
+                  sqlx::query("UPDATE jobs SET live_output=$3 WHERE id=$1 AND claim_generation=$2 AND status='RUNNING'").bind(job.id).bind(job.claim_generation).bind(text).execute(db).await.map(|r|r.rows_affected()==1)
                 }else{
-                  sqlx::query_scalar("SELECT EXISTS(SELECT FROM jobs WHERE id=$1 AND batch_nonce=$2 AND status='RUNNING')").bind(job.id).bind(job.batch_nonce).fetch_one(db).await
+                  sqlx::query_scalar("SELECT EXISTS(SELECT FROM jobs WHERE id=$1 AND claim_generation=$2 AND status='RUNNING')").bind(job.id).bind(job.claim_generation).fetch_one(db).await
                 };
                 if !active.map_err(io::Error::other)?{return Ok(failure("Cancelled".into(),false))}
             }
@@ -442,10 +442,10 @@ pub(super) async fn judge(job: &Job, db: &PgPool, prefix: &str) -> (RunResult, V
         }
         // Progress is tied to this claim. Stop before launching another case on cancellation.
         let updated = sqlx::query(
-            "UPDATE jobs SET passed_cases=$3 WHERE id=$1 AND batch_nonce=$2 AND status='RUNNING'",
+            "UPDATE jobs SET passed_cases=$3 WHERE id=$1 AND claim_generation=$2 AND status='RUNNING'",
         )
         .bind(job.id)
-        .bind(job.batch_nonce)
+        .bind(job.claim_generation)
         .bind(verdicts.len() as i32)
         .execute(db)
         .await;

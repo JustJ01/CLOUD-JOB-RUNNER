@@ -241,8 +241,8 @@ async fn search(
         }
         let mismatch = compare(fast, reference, &input).await?;
         if checked % 5 == 0 || mismatch.is_some() || checked == rounds {
-            let updated=sqlx::query("UPDATE jobs SET stress_checked=$3 WHERE id=$1 AND batch_nonce=$2 AND status='RUNNING'")
-                .bind(job.id).bind(job.batch_nonce).bind(checked as i32).execute(db).await;
+            let updated=sqlx::query("UPDATE jobs SET stress_checked=$3 WHERE id=$1 AND claim_generation=$2 AND status='RUNNING'")
+                .bind(job.id).bind(job.claim_generation).bind(checked as i32).execute(db).await;
             if !matches!(updated,Ok(ref r) if r.rows_affected()==1) {
                 return rejected(failure("Stress claim lost".into(), true));
             }
@@ -273,10 +273,10 @@ async fn cancellation(job: &Job, db: &PgPool) -> RunResult {
     loop {
         tokio::time::sleep(Duration::from_millis(300)).await;
         match sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT FROM jobs WHERE id=$1 AND batch_nonce=$2 AND status='RUNNING')",
+            "SELECT EXISTS(SELECT FROM jobs WHERE id=$1 AND claim_generation=$2 AND status='RUNNING')",
         )
         .bind(job.id)
-        .bind(job.batch_nonce)
+        .bind(job.claim_generation)
         .fetch_one(db)
         .await
         {

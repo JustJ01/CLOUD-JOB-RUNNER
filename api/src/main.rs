@@ -16,8 +16,7 @@ use axum::{
 };
 use chrono::{DateTime, Utc};
 use cloud_job_runner_db::{database_url_from_env, migrate};
-use cloud_job_runner_queue::{build_from_config as build_queue, Queue, QueueConfig};
-use cloud_job_runner_storage::{build_from_config, Storage, StorageConfig};
+use cloud_job_runner_queue::RedisQueue;
 use serde::{Deserialize, Serialize};
 use sqlx::{postgres::PgRow, FromRow, PgPool, Row};
 use tower_http::trace::TraceLayer;
@@ -27,8 +26,7 @@ use uuid::Uuid;
 struct AppState {
     access: Arc<Access>,
     db: PgPool,
-    queue: Arc<dyn Queue>,
-    storage: Arc<dyn Storage>,
+    queue: RedisQueue,
     max_timeout: i32,
     max_memory: i32,
 }
@@ -85,8 +83,6 @@ struct OutputRow {
     exit_code: Option<i32>,
     stdout: Option<String>,
     stderr: Option<String>,
-    stdout_storage_key: Option<String>,
-    stderr_storage_key: Option<String>,
 }
 
 impl<'r> FromRow<'r, PgRow> for OutputRow {
@@ -106,8 +102,6 @@ impl<'r> FromRow<'r, PgRow> for OutputRow {
             exit_code: row.try_get("exit_code")?,
             stdout: row.try_get("stdout")?,
             stderr: row.try_get("stderr")?,
-            stdout_storage_key: row.try_get("stdout_storage_key")?,
-            stderr_storage_key: row.try_get("stderr_storage_key")?,
         })
     }
 }
@@ -236,7 +230,7 @@ impl IntoResponse for ApiError {
 /// deletes them after a successful enqueue. Only rows older than `age_secs`
 /// are claimed, so the relay never races an in-flight fast path.
 /// Duplicates are harmless - the worker's atomic claim collapses them.
-async fn outbox_relay(db: PgPool, queue: Arc<dyn Queue>, interval_secs: u64, age_secs: f64) {
+async fn outbox_relay(db: PgPool, queue: RedisQueue, interval_secs: u64, age_secs: f64) {
     loop {
         tokio::time::sleep(Duration::from_secs(interval_secs.max(1))).await;
         let mut tx = match db.begin().await {
@@ -409,13 +403,6 @@ async fn enqueue(
             "Use stdin or up to 8 tests with at most 64 KiB per field, no null input".into(),
         ));
     }
-    if (room.is_some() || stress.is_some() || !input.stdin.is_empty() || !input.tests.is_empty())
-        && env::var("EXECUTION_MODE").as_deref() == Ok("batch-submit")
-    {
-        return Err(ApiError::BadRequest(
-            "Arena, judging and stdin require local execution".into(),
-        ));
-    }
     if !matches!(input.language.as_str(), "cpp" | "rust" | "python" | "java") {
         return Err(ApiError::BadRequest(
             "language must be cpp, rust, python, or java".into(),
@@ -491,44 +478,16 @@ async fn enqueue(
     }
     state.access.reserve(&mut tx, &owner).await?;
     let id = Uuid::new_v4();
-    // Offload large code to the artifact backend (None = stored inline).
-    let code_storage_key = state
-        .storage
-        .store_code(id, &input.code)
-        .await
-        .map_err(|_| ApiError::Internal)?;
-    // Don't duplicate large payloads: NULL inline when offloaded to S3.
-    let inline_code = if code_storage_key.is_some() {
-        None
-    } else {
-        Some(input.code.as_str())
-    };
     // Transactional outbox: job row + outbox row commit atomically, so a
     // queue failure below can never strand a QUEUED job without a message.
-    let staged = async {
-        sqlx::query("INSERT INTO jobs (id, status, language, code, code_storage_key, priority, timeout_seconds, memory_limit_mb,owner,request_key,request_hash,input_text,cases,battle_id,stress_spec) VALUES ($1, 'QUEUED', $2, $3, $4, $5, $6, $7,$8,$9,$10,$11,$12,$13,$14)")
-            .bind(id).bind(&input.language).bind(inline_code).bind(&code_storage_key).bind(&input.priority).bind(input.timeout).bind(input.memory_limit).bind(&owner).bind(key).bind(hash).bind(&input.stdin).bind(cases).bind(room).bind(stress)
+    sqlx::query("INSERT INTO jobs (id, status, language, code, priority, timeout_seconds, memory_limit_mb,owner,request_key,request_hash,input_text,cases,battle_id,stress_spec) VALUES ($1, 'QUEUED', $2, $3, $4, $5, $6, $7,$8,$9,$10,$11,$12,$13)")
+            .bind(id).bind(&input.language).bind(&input.code).bind(&input.priority).bind(input.timeout).bind(input.memory_limit).bind(&owner).bind(key).bind(hash).bind(&input.stdin).bind(cases).bind(room).bind(stress)
             .execute(&mut *tx).await?;
-        sqlx::query("INSERT INTO outbox (job_id, priority) VALUES ($1, $2)")
-            .bind(id)
-            .bind(&input.priority)
-            .execute(&mut *tx)
-            .await?;
-        Ok::<(), sqlx::Error>(())
-    }.await;
-    if let Err(error) = staged {
-        // The transaction has not committed, so deleting the upload is safe.
-        let _ = tx.rollback().await;
-        if let Err(cleanup_error) = state.storage.delete_code(code_storage_key.as_deref()).await {
-            eprintln!(
-                "job {id} insert failed ({error}); uploaded code cleanup failed ({cleanup_error})"
-            );
-        }
-        return Err(ApiError::Internal);
-    }
-    // A commit error is ambiguous (the server may have committed before the
-    // connection failed), so never delete the object here: doing so could
-    // corrupt a committed job. Bucket lifecycle handles the rare orphan.
+    sqlx::query("INSERT INTO outbox (job_id, priority) VALUES ($1, $2)")
+        .bind(id)
+        .bind(&input.priority)
+        .execute(&mut *tx)
+        .await?;
     if let Err(error) = tx.commit().await {
         eprintln!("job {id} commit outcome is unknown ({error})");
         return Err(ApiError::Internal);
@@ -587,24 +546,16 @@ async fn get_submission(
 ) -> Result<Response, ApiError> {
     let row = sqlx::query(
         "SELECT language,priority,timeout_seconds,memory_limit_mb,
-        code,code_storage_key,input_text,CASE WHEN battle_id IS NULL THEN cases ELSE '[]' END AS cases FROM jobs WHERE id=$1 AND owner=$2",
+        code,input_text,CASE WHEN battle_id IS NULL THEN cases ELSE '[]' END AS cases FROM jobs WHERE id=$1 AND owner=$2",
     )
     .bind(id)
     .bind(&owner)
     .fetch_optional(&state.db)
     .await?
     .ok_or(ApiError::NotFound)?;
-    let code = match row.try_get::<Option<String>, _>("code")? {
-        Some(code) => code,
-        None => {
-            let key: String = row.try_get("code_storage_key")?;
-            state
-                .storage
-                .retrieve_code(id, Some(&key))
-                .await
-                .map_err(|_| ApiError::Internal)?
-        }
-    };
+    let code = row
+        .try_get::<Option<String>, _>("code")?
+        .ok_or(ApiError::NotFound)?;
     let submission = JobRequest {
         code,
         stdin: row.try_get("input_text")?,
@@ -689,7 +640,7 @@ async fn cancel_job(
     Path(id): Path<Uuid>,
 ) -> Result<Json<JobAccepted>, ApiError> {
     let mut tx = state.db.begin().await.map_err(|_| ApiError::Internal)?;
-    let changed = sqlx::query("UPDATE jobs SET status='CANCELLED', completed_at=NOW() WHERE id=$1 AND owner=$2 AND (status IN ('QUEUED','SCHEDULED') OR (status='RUNNING' AND local_attempt))")
+    let changed = sqlx::query("UPDATE jobs SET status='CANCELLED', completed_at=NOW() WHERE id=$1 AND owner=$2 AND status IN ('QUEUED','SCHEDULED','RUNNING')")
         .bind(id).bind(&owner).execute(&mut *tx).await.map_err(|_| ApiError::Internal)?.rows_affected();
     if changed == 0 {
         tx.rollback().await.map_err(|_| ApiError::Internal)?;
@@ -727,25 +678,14 @@ async fn get_result(
     Extension(Tenant(owner)): Extension<Tenant>,
     Path(id): Path<Uuid>,
 ) -> Result<Response, ApiError> {
-    let job = sqlx::query_as::<_, OutputRow>("SELECT id,battle_id IS NOT NULL AS hidden,stress_checked,stress_report,program_us,peak_kib,output_truncated,oom_killed,verdict,case_results,status,exit_code,stdout,stderr,stdout_storage_key,stderr_storage_key FROM jobs WHERE id=$1 AND owner=$2")
+    let job = sqlx::query_as::<_, OutputRow>("SELECT id,battle_id IS NOT NULL AS hidden,stress_checked,stress_report,program_us,peak_kib,output_truncated,oom_killed,verdict,case_results,status,exit_code,stdout,stderr FROM jobs WHERE id=$1 AND owner=$2")
         .bind(id).bind(&owner).fetch_optional(&state.db).await.map_err(|_| ApiError::Internal)?.ok_or(ApiError::NotFound)?;
     let terminal = matches!(
         job.status.as_str(),
         "COMPLETED" | "FAILED" | "TIMEOUT" | "CANCELLED"
     );
-    // Outputs live together: if either key is set, both came from the backend.
     let (stdout, stderr) = if job.hidden {
         (String::new(), String::new())
-    } else if job.stdout_storage_key.is_some() || job.stderr_storage_key.is_some() {
-        state
-            .storage
-            .retrieve_output(
-                job.id,
-                job.stdout_storage_key.as_deref(),
-                job.stderr_storage_key.as_deref(),
-            )
-            .await
-            .map_err(|_| ApiError::Internal)?
     } else {
         (
             job.stdout.unwrap_or_default(),
@@ -833,32 +773,14 @@ async fn list_dlq(
     let (limit, offset) = page.parse()?;
     let rows = sqlx::query("SELECT id, language, priority, retry_count,
         CASE WHEN battle_id IS NULL THEN stderr END AS stderr,
-        CASE WHEN battle_id IS NULL THEN stdout_storage_key END AS stdout_storage_key,
-        CASE WHEN battle_id IS NULL THEN stderr_storage_key END AS stderr_storage_key, dlq_at FROM jobs WHERE owner=$1 AND dlq_at IS NOT NULL ORDER BY dlq_at DESC,id DESC LIMIT $2 OFFSET $3").bind(&owner).bind(limit).bind(offset)
+        dlq_at FROM jobs WHERE owner=$1 AND dlq_at IS NOT NULL ORDER BY dlq_at DESC,id DESC LIMIT $2 OFFSET $3").bind(&owner).bind(limit).bind(offset)
         .fetch_all(&state.db)
         .await
         .map_err(|_| ApiError::Internal)?;
     let mut entries = Vec::with_capacity(rows.len());
     for row in rows {
         let job_id: Uuid = row.try_get("id").map_err(|_| ApiError::Internal)?;
-        let stdout_key: Option<String> = row
-            .try_get("stdout_storage_key")
-            .map_err(|_| ApiError::Internal)?;
-        let stderr_key: Option<String> = row
-            .try_get("stderr_storage_key")
-            .map_err(|_| ApiError::Internal)?;
-        let stderr = if stdout_key.is_some() || stderr_key.is_some() {
-            Some(
-                state
-                    .storage
-                    .retrieve_output(job_id, stdout_key.as_deref(), stderr_key.as_deref())
-                    .await
-                    .map_err(|_| ApiError::Internal)?
-                    .1,
-            )
-        } else {
-            row.try_get("stderr").map_err(|_| ApiError::Internal)?
-        };
+        let stderr = row.try_get("stderr")?;
         entries.push(DlqEntry {
             job_id,
             language: row.try_get("language").map_err(|_| ApiError::Internal)?,
@@ -890,9 +812,8 @@ async fn redrive_job(
     }
     let row = sqlx::query(
         "UPDATE jobs SET status='QUEUED', retry_count=0, exit_code=NULL, passed_cases=0, stress_checked=0, stress_report=NULL,
-         stdout=NULL, stderr=NULL, live_output='', oom_killed=NULL, verdict=NULL, case_results=NULL, stdout_storage_key=NULL, stderr_storage_key=NULL,
-         started_at=NULL, completed_at=NULL, dlq_at=NULL,
-         batch_submitted_at=NULL, executor_token=NULL, executor_lease_until=NULL
+         stdout=NULL, stderr=NULL, live_output='', oom_killed=NULL, verdict=NULL, case_results=NULL,
+         started_at=NULL, completed_at=NULL, dlq_at=NULL
          WHERE id=$1 AND owner=$2 AND dlq_at IS NOT NULL RETURNING priority",
     )
     .bind(id).bind(&owner)
@@ -958,8 +879,7 @@ async fn main() {
         .await
         .expect("database connection failed");
     migrate(&db).await.expect("database migration failed");
-    let storage = build_from_config(StorageConfig::from_env(), &db).await;
-    let queue = build_queue(&QueueConfig::from_env()).await;
+    let queue = RedisQueue::from_env();
     let max_timeout = env::var("MAX_TIMEOUT_SECONDS")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -974,7 +894,6 @@ async fn main() {
         access: Arc::new(Access::load()),
         db,
         queue,
-        storage,
         max_timeout,
         max_memory,
     };

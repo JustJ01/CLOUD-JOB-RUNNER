@@ -1,5 +1,5 @@
 [workspace]
-members = ["api", "worker", "executor", "libs/storage", "libs/queue", "libs/db", "libs/execution"]
+members = ["api", "worker", "libs/queue", "libs/db", "libs/execution"]
 resolver = "2"
 
 [workspace.package]

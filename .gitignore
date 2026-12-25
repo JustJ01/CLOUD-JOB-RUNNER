@@ -3,6 +3,8 @@
 !.env.example
 .envrc
 .aws/
+docker-compose.aws.yml
+**/parameters.local.json
 .ssh/
 .netrc
 .npmrc
@@ -27,7 +29,6 @@ postgres-data/
 *.sql.gz
 .DS_Store
 Thumbs.db
-docker-compose.aws.yml
 __pycache__/
 *.py[cod]
 .pytest_cache/
@@ -38,7 +39,6 @@ target/
 web/node_modules/
 web/dist/
 web/test-results/
-infra/aws/parameters.local.json
 
 # Local access tokens and webhook test secrets
 /.local/api-keys

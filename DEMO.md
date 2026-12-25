@@ -5,7 +5,7 @@
 ## Choose a demo
 
 - **Live on your laptop.** Start Docker Desktop and run `./scripts/start.ps1 -Quick` after the first build. Open [the console](http://localhost:8080) and sign in using the demo key from `.local/api-keys`. Keep the key off screen. Try the race on an idle stack with one worker. Avoid running the integration scripts during the demo because some stop services and change database rows.
-- **Share with someone else.** Send only the single `showcase/index.html` file. They can download and open it in a browser, with no installation, server or network connection. It also works on a static host. It plays recorded local jobs and cannot execute arbitrary code. The seven individual examples and the four-job scheduling experiment are separate recordings. None of your unrelated job history or AWS settings are exported.
+- **Share with someone else.** Send only the single `showcase/index.html` file. They can download and open it in a browser, with no installation, server or network connection. It also works on a static host. It plays recorded local jobs and cannot execute arbitrary code. The seven individual examples and the four-job scheduling experiment are separate recordings. The replay excludes keys and unrelated job history.
 - **If Docker is unavailable.** Use the same offline file and say that it is a replay. The seven examples use recorded database timestamps. The worker comparison uses Linux uptime measured during the load tests. The playback deliberately slows short individual stages so a viewer can see them.
 
 ## Find a bug and play a match
@@ -53,7 +53,7 @@ The standalone file offers **Play recording** for each tool. It replays the save
 
 **Can this safely run arbitrary public code?** Keep it local. The Docker worker controls the host daemon. Limits and a network-disabled runner reduce risk, but public use would require stronger isolation, secret handling, auditing and a hardened execution boundary. Never publish the live API or the Docker socket.
 
-**What was actually deployed?** The live showcase runs locally with Redis, PostgreSQL and Docker. S3 and SQS were tested separately before teardown. Batch and ECS are optional deployment paths. This demo requires no cloud services.
+**What was actually deployed?** The live showcase runs on one machine. Docker Compose starts the console, API, worker, Redis and PostgreSQL. The standalone HTML file replays recorded sessions and needs only a browser.
 
 ## Reproducing the evidence
 

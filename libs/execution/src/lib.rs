@@ -1,20 +1,5 @@
-//! Shared execution core: run a language runner script and classify the result.
-//!
-//! Single implementation of the Phase 3 runner contract and the Phase 2
-//! failure classification, used by two transports:
-//! - the worker runs runners inside Docker images and calls
-//!   [`classify_runner_output`] on the container output;
-//! - the Batch executor runs the same `runner.sh` scripts directly via
-//!   [`run_runner_script`] and the same classifier.
-//!
-//! `retryable` marks infrastructure failures: the worker requeues/DLQs them,
-//! while the executor treats them as transient (exit 1) so Batch retries the
-//! whole job. User failures are never retryable on either path.
-
+//! Interpret the structured result from a Docker runner and classify failures.
 use serde::Deserialize;
-use std::time::Duration;
-use tokio::{process::Command, time::timeout as tokio_timeout};
-use uuid::Uuid;
 
 /// Classified outcome of one runner invocation.
 pub struct ExecOutcome {
@@ -27,7 +12,7 @@ pub struct ExecOutcome {
     pub retryable: bool,
 }
 
-// Phase 3: Runner Result Contract. Runners print this JSON to distinguish
+// Runners print this JSON to distinguish
 // runner execution status from user program results.
 #[derive(Deserialize, Debug)]
 struct RunnerResult {
@@ -54,8 +39,7 @@ fn tail_capped(text: &str) -> String {
 }
 
 /// Classify a finished runner invocation (structured JSON preferred,
-/// heuristic fallback). Moved verbatim from the worker so both execution
-/// paths share one failure semantics.
+/// heuristic fallback).
 pub fn classify_runner_output(output: &std::process::Output, language: &str) -> ExecOutcome {
     match serde_json::from_str::<RunnerResult>(String::from_utf8_lossy(&output.stdout).trim()) {
         Ok(runner_result) => {
@@ -163,34 +147,6 @@ fn fallback_classify_result(output: &std::process::Output, language: &str) -> Ex
     }
 }
 
-/// How a direct script invocation ended.
-pub enum ScriptRun {
-    Finished(std::process::Output),
-    TimedOut,
-}
-
-/// Run a `runner.sh` directly (no Docker): `bash <script>` with JOB_CODE /
-/// JOB_ID in the environment, killed after `timeout`. The script compiles,
-/// runs, and prints the structured JSON result to stdout; use
-/// [`classify_runner_output`] on [`ScriptRun::Finished`].
-pub async fn run_runner_script(
-    script_path: &str,
-    code: &str,
-    job_id: &Uuid,
-    timeout: Duration,
-) -> std::io::Result<ScriptRun> {
-    let child = Command::new("bash")
-        .arg(script_path)
-        .env("JOB_CODE", code)
-        .env("JOB_ID", job_id.to_string())
-        .kill_on_drop(true)
-        .output();
-    match tokio_timeout(timeout, child).await {
-        Err(_) => Ok(ScriptRun::TimedOut),
-        Ok(output) => output.map(ScriptRun::Finished),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -284,31 +240,5 @@ mod tests {
         .to_string();
         let out = classify_runner_output(&output_of(exited(0), &json, ""), "python");
         assert_eq!(out.stdout.len(), 65_536);
-    }
-
-    // Needs a POSIX shell + bash: skipped on Windows. The same plumbing is
-    // covered on Linux by the executor e2e suite.
-    #[cfg(unix)]
-    #[test]
-    fn direct_run_echoes_structured_json() {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let script = "printf '%s' \"$JOB_CODE\"; printf '{\"runner_status\":\"success\",\"compilation_failed\":false,\"user_exit_code\":0,\"stdout\":\"ok\",\"stderr\":\"\",\"execution_time_ms\":1}'";
-        // Inline shell via bash -c exercises the env plumbing end to end.
-        let out = rt
-            .block_on(async {
-                Command::new("bash")
-                    .args(["-c", script])
-                    .env("JOB_CODE", "ignored")
-                    .env("JOB_ID", "00000000-0000-0000-0000-000000000000")
-                    .kill_on_drop(true)
-                    .output()
-                    .await
-            })
-            .unwrap();
-        let classified = classify_runner_output(&out, "python");
-        assert_eq!(classified.status, "COMPLETED");
     }
 }

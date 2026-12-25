@@ -13,7 +13,7 @@ The startup scripts generate two 256-bit random keys on first use. The API reads
 
 **Job history** searches the signed-in account across all pages. Combine a job ID fragment with a language, execution status or judge verdict. For example, `GET /jobs?language=python&status=COMPLETED&verdict=Wrong%20Answer&limit=10&offset=0` returns programs that exited successfully but failed a comparison. Results are newest first. **Export CSV** walks through the matching metadata, omitting source, inputs and outputs. A busy queue can change between pages.
 
-Open a job and choose **Open in playground** to retrieve its submission, including source, stdin or test cases, priority, time and memory limits. `GET /jobs/{id}/submission` requires the owner’s API key and sends `Cache-Control: private, no-store`. Another account receives 404. Running the restored program creates a new job. The original result stays in history. Source held in an external artifact store may expire independently of the metadata.
+Open a job and choose **Open in playground** to retrieve its submission, including source, stdin or test cases, priority, time and memory limits. `GET /jobs/{id}/submission` requires the owner’s API key and sends `Cache-Control: private, no-store`. Another account receives 404. Running the restored program creates a new job. The original result stays in history. The worker reads the source and saves the result in PostgreSQL.
 
 ## Code Arena
 
@@ -58,7 +58,7 @@ Each [language runner](runners/) emits a JSON record on stdout. For example, a s
 {"runner_status":"success","compilation_failed":false,"user_exit_code":0,"stdout":"42\n","stderr":"","execution_time_ms":90,"metadata":{"language":"python"}}
 ```
 
-The worker and optional Batch executor use the same [result classifier](libs/execution/src/lib.rs). Runner status reflects whether the wrapper worked. A successful wrapper can still report compilation failure or an unsuccessful program exit. Legacy Batch wrappers use Linux uptime. Local program measurements use the monotonic clock. The classifier also handles legacy unstructured output.
+The worker uses the [result classifier](libs/execution/src/lib.rs) to decide whether to retry. Runner status reflects whether the wrapper worked. A successful wrapper can still report compilation failure or an unsuccessful program exit. The runner measures the program with a monotonic clock. The classifier also handles legacy unstructured output.
 
 | Outcome | Handling |
 |---|---|
@@ -67,7 +67,7 @@ The worker and optional Batch executor use the same [result classifier](libs/exe
 | Compilation failure or nonzero program exit | `FAILED`. No automatic retry for the program error. |
 | Local execution timeout | `TIMEOUT`. A judged case receives TLE. |
 | Docker-confirmed out-of-memory kill during judging | `FAILED` and MLE. No automatic retry. |
-| Retryable runner or infrastructure failure | Local workers requeue through the outbox up to `MAX_RETRIES`, then mark the failure for the DLQ. Batch uses its configured retry strategy. |
+| Retryable runner or infrastructure failure | Local workers requeue through the outbox up to `MAX_RETRIES`, then mark the failure for the DLQ. |
 | Lost worker | Local workers renew a generation-specific heartbeat at least every three seconds while healthy. The reaper checks `REAPER_STALE_SECONDS` (default 60). Each stale requeue consumes one retry. After two retries by default, the next lost attempt enters the DLQ. A late result cannot overwrite a newer claim. |
 
 See [the local test instructions](README.md#verification) and [the recovery measurement](benchmarks/README.md#crash-recovery).
@@ -92,7 +92,7 @@ Use **Input & tests** in the editor. Enter stdin for a single run, or enable **C
 
 A program that exceeds its per-case wall time receives TLE. Docker startup and compilation have separate deadlines. Local judged cases retain their container until the worker inspects Docker’s `State.OOMKilled` flag. Only a confirmed kill produces MLE. A deliberate exit 137 or a handled memory allocation failure can produce Runtime Error. `oom_killed` in the result refers to the final case and is absent or null when inspection was unavailable. Judged cases bypass the warm pool. After worker loss, use `docker ps -a --filter label=cjr.judge=1` to follow automatic cleanup across two sweeps. Compilation and runtime failures produce Runtime Error. This is a teaching judge for trusted programs.
 
-`GET /jobs/{id}/events` sends Server-Sent Events with `output` snapshots and a final `done` event. The UI uses authenticated fetch with a streaming reader. Periodic snapshots are bounded to the first 64 KiB of live stdout, and are best effort. Flush output before a sleep to see it live. The result endpoint remains authoritative. Cancellation changes the row immediately, then the worker observes it and force-removes its own active container. These features target local execution. Batch submission and SQS have separate semantics.
+`GET /jobs/{id}/events` sends Server-Sent Events with `output` snapshots and a final `done` event. The UI uses authenticated fetch with a streaming reader. Periodic snapshots are bounded to the first 64 KiB of live stdout, and are best effort. Flush output before a sleep to see it live. The result endpoint remains authoritative. Cancellation changes the row immediately, then the worker observes it and force-removes its own active container.
 
 ## Observability
 

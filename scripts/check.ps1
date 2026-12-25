@@ -4,7 +4,7 @@ Write-Host "Checking formatting..." -ForegroundColor Cyan
 cargo fmt --all -- --check
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-Write-Host "Running all unit tests and optional feature builds..." -ForegroundColor Cyan
+Write-Host "Running workspace tests..." -ForegroundColor Cyan
 cargo test --workspace --all-features --all-targets -j 1
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
