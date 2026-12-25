@@ -2,7 +2,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { setTimeout as wait } from "node:timers/promises";
-import { stress, measureGrowth } from "./src/experiments.js";
+import { stressRequest, measureGrowth } from "./src/experiments.js";
 import {
   answer,
   stressDefaults,
@@ -60,11 +60,21 @@ async function run(solution, stdin) {
   throw Error("Sample timed out");
 }
 
-const mismatch = await stress(
-  { ...stressDefaults, rounds: 4, seed: 42 },
-  run,
-  () => {},
+const { job_id: stressId } = await api(
+  "/jobs/stress",
+  stressRequest(stressDefaults, 42, 4),
 );
+let mismatch;
+for (let i = 0; i < 500; i++) {
+  const r = await api("/jobs/" + stressId + "/result");
+  if (r.status === "COMPLETED") {
+    mismatch = r.stress_report;
+    break;
+  }
+  if (!["QUEUED", "RUNNING"].includes(r.status))
+    throw Error(r.stderr || r.status);
+  await wait(450);
+}
 assert.ok(mismatch.hit);
 console.log("Counterexample confirmed", mismatch.checked, mismatch.attempts);
 const room = await api("/battles", {});
@@ -77,7 +87,7 @@ await api(base + "/submit", { ...host, tests: [] }, "guest", 422);
 const battle = [];
 const start = performance.now();
 async function recordUntil(done) {
-  for (let i = 0; i < 200; i++) {
+  for (let i = 0; i < 600; i++) {
     const state = await api(base);
     for (const side of [state.host, state.guest])
       assert.deepEqual(Object.keys(side).sort(), ["passed", "status"]);

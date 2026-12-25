@@ -192,7 +192,13 @@ def main():
     assert call("/health")["status"]=="ok"
     cpus,mem=dc("exec","-T","postgres","sh","-c",
                 "grep -c '^processor' /proc/cpuinfo; awk '/^MemTotal/ {print $2}' /proc/meminfo").split()
-    info = {"logical_cpus":int(cpus), "memory_bytes":int(mem)*1024, "go_max_procs": os.environ["GOMAXPROCS"],
+    revision = hashlib.sha256()
+    for directory in ("worker/src", "api/src", "libs", "runners"):
+        for source in sorted((ROOT/directory).rglob("*")):
+            if source.is_file() and (source.suffix in {".rs", ".c", ".sh"} or source.name == "Dockerfile"):
+                revision.update(source.relative_to(ROOT).as_posix().encode()+b"\0")
+                revision.update(source.read_bytes().replace(b"\r\n",b"\n"))
+    info = {"runner_sources_sha256": revision.hexdigest(), "logical_cpus":int(cpus), "memory_bytes":int(mem)*1024, "go_max_procs": os.environ["GOMAXPROCS"],
             "k6":subprocess.check_output(["k6","version"],text=True).strip(),
             "stage_clock":"Linux /proc/uptime at DB transitions (10 ms)",
             "workload_sha256":hashlib.sha256((ROOT/"scripts/load.js").read_bytes()).hexdigest()}

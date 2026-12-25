@@ -139,7 +139,7 @@ pub async fn authenticate(
         .map(|(_, name)| Tenant(name.clone()))
         .ok_or(ApiError::Unauthorized)?;
     let submit = request.method() == "POST"
-        && (request.uri().path() == "/jobs"
+        && (matches!(request.uri().path(), "/jobs" | "/jobs/stress")
             || request.uri().path().ends_with("/redrive")
             || request.uri().path().ends_with("/submit")
             || request.uri().path() == "/battles");

@@ -530,9 +530,10 @@ async function inspect(id) {
           })
         : api(jobPath(j) + "/submission");
     // Source never enters history tables or JSON exports. Preload only for verdict details.
-    const judged = result?.verdict
-      ? await fetchSubmission().catch(() => null)
-      : null;
+    const judged =
+      result?.verdict && !result.hidden
+        ? await fetchSubmission().catch(() => null)
+        : null;
     if (version !== modalVersion || !dialog.open) return;
     const fields = [
       ...(typeof result?.oom_killed === "boolean"
@@ -574,6 +575,24 @@ async function inspect(id) {
         JSON.stringify({ job: j, result }, null, 2),
         "application/json",
       );
+    if (result?.hidden) {
+      $(".body pre").textContent =
+        "Battle inputs and outputs are hidden. " +
+        result.cases.filter((v) => v === "Accepted").length +
+        " of 5 cases passed.";
+    }
+    if (result?.stress_report?.hit) {
+      const { hit, seed } = result.stress_report;
+      $(".body pre").textContent = [
+        "First mismatch at seed " + seed,
+        "Shortest failing input found",
+        hit.input,
+        "Fast solution",
+        hit.fast,
+        "Reference",
+        hit.reference,
+      ].join("\n");
+    }
     if (judged?.tests.length) {
       $(".body .summary").after(judgeReport(result, judged.tests));
     }
@@ -837,8 +856,7 @@ function init() {
       .join("") +
     `<button id="race">${icon("ListOrdered")}Priority race<small>4 jobs</small></button>`;
   $("#mode").textContent = replay
-    ? "Recorded locally · " +
-      new Date(records[0].job.created_at).toLocaleDateString()
+    ? "Recorded locally · Offline replay"
     : "Local Docker · Redis · PostgreSQL";
   $("#run kbd").textContent = /Mac/i.test(navigator.platform)
     ? "⌘ ↵"

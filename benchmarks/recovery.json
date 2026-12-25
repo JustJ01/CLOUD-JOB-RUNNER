@@ -1,8 +1,12 @@
 {
-  "job_id": "13b3fb0c-6a5d-4a56-90cd-c8abcad61a3e",
-  "first_started": "2026-12-22T18:48:34.803540Z",
-  "second_started": "2026-12-22T18:48:52.261749Z",
+  "attempts": [
+    "RECOVERED",
+    "COMPLETED"
+  ],
+  "retry_count": 1,
+  "first_started": "2026-12-25T05:31:10.200394Z",
+  "second_started": "2026-12-25T05:31:27.633928Z",
   "stale_seconds": 15,
-  "kill_to_reclaim_seconds": 16.384,
-  "kill_to_result_seconds": 20.83
+  "kill_to_reclaim_seconds": 16.434,
+  "kill_to_result_seconds": 20.768
 }

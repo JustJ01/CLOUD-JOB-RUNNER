@@ -1,0 +1,22 @@
+{
+  "workers": 2,
+  "stale_seconds": 60,
+  "long_run": {
+    "seconds": 75.755,
+    "checked": 100,
+    "attempts": 1,
+    "retries": 0
+  },
+  "cancel": {
+    "cancelled_after": 50,
+    "rounds": 100,
+    "active_before": 3,
+    "remaining_after": 0,
+    "status": "CANCELLED"
+  },
+  "reuse": {
+    "file_visible": true,
+    "background_marker_visible": false,
+    "file_visible_in_new_job": false
+  }
+}

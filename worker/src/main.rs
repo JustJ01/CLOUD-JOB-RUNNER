@@ -10,6 +10,8 @@ use uuid::Uuid;
 
 #[derive(Clone)]
 struct Job {
+    stress_spec: Option<String>,
+    hidden: bool,
     input: String,
     cases: String,
     id: Uuid,
@@ -30,6 +32,8 @@ impl<'r> FromRow<'r, PgRow> for Job {
     fn from_row(row: &'r PgRow) -> Result<Self, sqlx::Error> {
         Ok(Self {
             id: row.try_get("id")?,
+            stress_spec: row.try_get("stress_spec")?,
+            hidden: row.try_get("hidden")?,
             input: row.try_get("input_text")?,
             cases: row.try_get("cases")?,
             language: row.try_get("language")?,
@@ -51,6 +55,7 @@ struct Usage {
     truncated: bool,
 }
 struct RunResult {
+    report: Option<String>,
     usage: Usage,
     oom_killed: Option<bool>,
     status: &'static str,
@@ -358,10 +363,10 @@ async fn claim_job(db: &PgPool, id: Uuid, local: bool) -> Result<Option<Job>, sq
     // nonce bump mints a fresh claim generation for Batch submission
     // idempotency (see batch_nonce in libs/db).
     let result = sqlx::query_as::<_, Job>(
-        "UPDATE jobs SET status='RUNNING', started_at=NOW(), batch_nonce = batch_nonce + 1,local_attempt=$2,live_output='',worker_id=$3,oom_killed=NULL,passed_cases=0,program_us=NULL,peak_kib=NULL,output_truncated=FALSE,
+        "UPDATE jobs SET status='RUNNING', started_at=NOW(), batch_nonce = batch_nonce + 1,local_attempt=$2,heartbeat_at=NOW(),stress_checked=0,stress_report=NULL,live_output='',worker_id=$3,oom_killed=NULL,passed_cases=0,program_us=NULL,peak_kib=NULL,output_truncated=FALSE,
          batch_submitted_at=NULL, executor_token=NULL, executor_lease_until=NULL
          WHERE id=$1 AND status='QUEUED'
-                   RETURNING id,language,code,priority,timeout_seconds,memory_limit_mb,retry_count,code_storage_key,batch_nonce,input_text,cases",
+                   RETURNING id,language,code,priority,timeout_seconds,memory_limit_mb,retry_count,code_storage_key,batch_nonce,input_text,cases,stress_spec,battle_id IS NOT NULL AS hidden",
     )
     .bind(id).bind(local).bind(worker_identity())
     .fetch_optional(db)
@@ -396,10 +401,15 @@ async fn handle_job(
                 code: Some(code),
                 ..job.clone()
             };
-            sandbox::judge(&exec_job, db, prefix).await
+            if let Some(spec) = &exec_job.stress_spec {
+                (sandbox::stress(&exec_job, db, prefix, spec).await, vec![])
+            } else {
+                sandbox::judge(&exec_job, db, prefix).await
+            }
         }
         Err(error) => (
             RunResult {
+                report: None,
                 usage: Usage::default(),
                 oom_killed: None,
                 status: "FAILED",
@@ -411,6 +421,12 @@ async fn handle_job(
             vec![],
         ),
     };
+    // A program may echo its input on either channel. Never persist or
+    // offload those channels for a hidden battle attempt.
+    if job.hidden {
+        result.stdout.clear();
+        result.stderr.clear();
+    }
     cloud_job_runner_db::trace_job(job.id, "worker", started, result.status);
 
     // Terminal outputs are offloaded per-arm via split_outputs (NULL inline
@@ -486,67 +502,80 @@ async fn handle_job(
         JobOutcome::Final => {
             let (inline_stdout, inline_stderr, stdout_key, stderr_key) =
                 split_outputs(storage, job.id, &mut result).await;
-            sqlx::query("UPDATE jobs SET status=$2, exit_code=$3, stdout=$4, stderr=$5, completed_at=NOW(), stdout_storage_key=$6, stderr_storage_key=$7,verdict=$8,case_results=$9,live_output='',oom_killed=$11,program_us=$12,peak_kib=$13,output_truncated=$14 WHERE id=$1 AND status='RUNNING' AND batch_nonce=$10").bind(job.id).bind(result.status).bind(result.exit_code).bind(inline_stdout).bind(inline_stderr).bind(stdout_key).bind(stderr_key).bind(verdicts.last().copied()).bind(serde_json::to_string(&verdicts).unwrap()).bind(job.batch_nonce).bind(result.oom_killed).bind(result.usage.program_us).bind(result.usage.peak_kib).bind(result.usage.truncated).execute(db).await?;
+            sqlx::query("UPDATE jobs SET status=$2, exit_code=$3, stdout=$4, stderr=$5, completed_at=NOW(), stdout_storage_key=$6, stderr_storage_key=$7,verdict=$8,case_results=$9,live_output='',oom_killed=$11,program_us=$12,peak_kib=$13,output_truncated=$14,stress_report=$15 WHERE id=$1 AND status='RUNNING' AND batch_nonce=$10").bind(job.id).bind(result.status).bind(result.exit_code).bind(inline_stdout).bind(inline_stderr).bind(stdout_key).bind(stderr_key).bind(verdicts.last().copied()).bind(serde_json::to_string(&verdicts).unwrap()).bind(job.batch_nonce).bind(result.oom_killed).bind(result.usage.program_us).bind(result.usage.peak_kib).bind(result.usage.truncated).bind(result.report).execute(db).await?;
         }
     }
     Ok(())
 }
 
-/// Periodic orphan rescue (local mode only): reset RUNNING rows older than
-/// `stale_secs` to QUEUED. Resetting is safe: the atomic claim dedupes even
-/// if the original attempt is somehow still alive.
-async fn run_reaper(db: &PgPool, queue: &Arc<dyn Queue>, stale_secs: u64) {
-    let mut tx = match db.begin().await {
-        Ok(tx) => tx,
-        Err(error) => {
-            eprintln!("reaper begin failed ({error})");
-            return;
-        }
-    };
-    let rows = match sqlx::query(
-        "UPDATE jobs SET status='QUEUED', started_at=NULL
-         WHERE status='RUNNING' AND started_at < NOW() - make_interval(secs => greatest($1::float8,json_array_length(cases::json)*(timeout_seconds+3)::float8))
-         RETURNING id, priority",
+// Claim loss spends the same retry budget as a runner infrastructure error.
+// The job transition and replacement outbox entry commit together. A second
+// worker rechecks the status and heartbeat after acquiring the row lock.
+async fn run_reaper(
+    db: &PgPool,
+    queue: &Arc<dyn Queue>,
+    stale_secs: u64,
+    retries: i32,
+) -> Result<(), sqlx::Error> {
+    let mut tx = db.begin().await?;
+    let rows = sqlx::query_as::<_, (Uuid, String, bool)>(
+        "UPDATE jobs SET
+            status=CASE WHEN retry_count < $2 THEN 'QUEUED' ELSE 'FAILED' END,
+            retry_count=CASE WHEN retry_count < $2 THEN retry_count+1 ELSE retry_count END,
+            started_at=CASE WHEN retry_count < $2 THEN NULL ELSE started_at END,
+            completed_at=CASE WHEN retry_count < $2 THEN NULL ELSE NOW() END,
+            dlq_at=CASE WHEN retry_count < $2 THEN NULL ELSE NOW() END,
+            stderr='Worker heartbeat expired', live_output='', heartbeat_at=NULL
+         WHERE status='RUNNING' AND local_attempt AND
+           COALESCE(heartbeat_at,started_at) < NOW() - make_interval(secs => $1)
+         RETURNING id, priority, dlq_at IS NOT NULL",
     )
     .bind(stale_secs as f64)
+    .bind(retries)
     .fetch_all(&mut *tx)
-    .await
-    {
-        Ok(rows) => rows,
-        Err(error) => {
-            eprintln!("reaper query failed ({error})");
-            return;
+    .await?;
+    for (id, priority, dead) in &rows {
+        if *dead {
+            sqlx::query("DELETE FROM outbox WHERE job_id=$1")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+        } else {
+            sqlx::query(
+                "INSERT INTO outbox (job_id,priority) VALUES ($1,$2)
+                 ON CONFLICT (job_id) DO UPDATE SET priority=EXCLUDED.priority, created_at=NOW()",
+            )
+            .bind(id)
+            .bind(priority)
+            .execute(&mut *tx)
+            .await?;
         }
-    };
-    let mut rescued = Vec::with_capacity(rows.len());
-    for row in rows {
-        let (id, priority): (Uuid, String) = match (row.try_get("id"), row.try_get("priority")) {
-            (Ok(id), Ok(priority)) => (id, priority),
-            _ => {
-                eprintln!("reaper: skipping row with unexpected shape");
-                continue;
+    }
+    tx.commit().await?;
+    for (id, priority, dead) in rows {
+        if dead {
+            if let Err(error) = queue.push_dlq(id).await {
+                eprintln!("Dead-lettered stale job {id} in database, notification failed: {error}");
             }
-        };
-        if let Err(error) = sqlx::query(
-            "INSERT INTO outbox (job_id, priority) VALUES ($1, $2) ON CONFLICT (job_id) DO UPDATE SET priority=EXCLUDED.priority, created_at=NOW()",
-        )
-        .bind(id)
-        .bind(&priority)
-        .execute(&mut *tx)
-        .await
-        {
-            eprintln!("reaper: failed to stage {id} ({error})");
-            return;
+        } else {
+            publish_staged(db, queue, &priority, id).await;
         }
-        rescued.push((id, priority));
     }
-    if let Err(error) = tx.commit().await {
-        eprintln!("reaper commit failed ({error})");
-        return;
-    }
-    for (id, priority) in rescued {
-        publish_staged(db, queue, &priority, id).await;
-        eprintln!("reaper: rescued orphaned job {id} back to QUEUED");
+    Ok(())
+}
+
+// A long judge or stress run can be healthy well past the stale window.
+// Tie renewal to the actual future, including its generation and status.
+async fn renew_claim(db: &PgPool, id: Uuid, nonce: i64, stale_secs: u64) {
+    loop {
+        tokio::time::sleep(Duration::from_millis(
+            (stale_secs * 1000 / 3).clamp(200, 3000),
+        ))
+        .await;
+        if let Err(err)=sqlx::query("UPDATE jobs SET heartbeat_at=NOW() WHERE id=$1 AND batch_nonce=$2 AND status='RUNNING'")
+            .bind(id).bind(nonce).execute(db).await {
+            eprintln!("Failed to renew job {id}: {err}");
+        }
     }
 }
 
@@ -653,15 +682,11 @@ async fn main() {
         None
     };
     eprintln!("worker starting in {mode:?} mode");
-    // Staleness window for the orphan reaper. Must comfortably exceed the
-    // worst legitimate RUNNING duration: max job timeout (10s) + grace +
-    // container startup. Cloud schedulers (Batch/Fargate) add ~30s cold
-    // starts before user code runs, so raise this before Phase 5 - a window
-    // shorter than provisioning yanks live jobs back to QUEUED mid-flight.
-    let reaper_stale_secs: u64 = env::var("REAPER_STALE_SECONDS")
+    let reaper_stale_secs = env::var("REAPER_STALE_SECONDS")
         .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(60);
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(60)
+        .clamp(1, 86400);
     // DLQ retention janitor. FAILED jobs parked in the DLQ older than
     // DLQ_RETENTION_DAYS are purged (0 = disabled). Runs at most once per
     // DLQ_PURGE_INTERVAL_SECONDS - it is a slow janitor, not policy.
@@ -692,7 +717,9 @@ async fn main() {
         // QUEUED would double-execute it. Batch mode relies on the boot
         // sweep above plus Batch's own retries instead.
         if mode == ExecutionMode::Local {
-            run_reaper(&db, &queue, reaper_stale_secs).await;
+            if let Err(err) = run_reaper(&db, &queue, reaper_stale_secs, retries).await {
+                eprintln!("Reaper failed: {err}");
+            }
         } else if !reaper_warned {
             eprintln!("reaper disabled in batch-submit mode; Batch owns execution");
             reaper_warned = true;
@@ -767,7 +794,12 @@ async fn main() {
         };
         match mode {
             ExecutionMode::Local => {
-                if let Err(error) = handle_job(&db, &queue, &storage, job, retries, &prefix).await {
+                let (id, nonce) = (job.id, job.batch_nonce);
+                let result = tokio::select! {
+                    res=handle_job(&db,&queue,&storage,job,retries,&prefix)=>res,
+                    _=renew_claim(&db,id,nonce,reaper_stale_secs)=>unreachable!(),
+                };
+                if let Err(error) = result {
                     eprintln!("job {} failed: {error}", queued.job_id);
                 }
             }

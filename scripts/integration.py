@@ -109,13 +109,15 @@ def check():
     verdicts = [
         ("print(int(input())*2)",[("2","4"),("7","15")],["Accepted","Wrong Answer"]),
         ("print('ok')",[("","ok")],["Accepted"]),
-        ("import time;time.sleep(9)",[("","")],["TLE"]),
+        ("import time;time.sleep(1.8)",[("","")],["TLE"]),
         ("import sys; print('MemoryError',file=sys.stderr);sys.exit(137)",[("","")],["Runtime Error"]),
         ("x = bytearray(256*1024*1024)",[("","")],["MLE"]),
     ]
     for code,cases,expected in verdicts:
         r=wait(submit(code,tests=[dict(stdin=i,expected=o) for i,o in cases],
                       timeout=1 if expected==["TLE"] else 5, memory_limit=64 if expected==["MLE"] else 256))
+        if expected == ["TLE"]:
+            assert r["status"]=="TIMEOUT" and 1_000_000 <= r["program_us"] < 1_800_000, r
         if expected in (["MLE"],["Runtime Error"]):
             assert r["oom_killed"] is (expected==["MLE"]), r
         assert r["cases"] == expected and r["verdict"]==expected[-1], r
@@ -123,6 +125,11 @@ def check():
         assert call(f"/jobs/{job}/submission")["tests"]==[dict(stdin=i,expected=o) for i,o in cases]
         assert call(f"/jobs?q={job}&verdict="+expected[-1].replace(" ","%20"))[0]["job_id"]==job
         assert not call(f"/jobs?q={job}&verdict=unknown")
+    quick = wait(submit("import time; time.sleep(0.1)",timeout=1))
+    assert quick["status"] == "COMPLETED" and 0 < quick["program_us"] < 1_000_000
+    isolated = "from pathlib import Path\np=Path('/tmp/marker')\nassert not p.exists()\np.touch()\nprint(input())"
+    repeated = wait(submit(isolated,timeout=1,tests=[dict(stdin=k,expected=k) for k in ("a","b")]))
+    assert repeated["cases"] == ["Accepted","Accepted"], repeated
     assert call("/jobs?limit=1")[0]!=call("/jobs?limit=1&offset=1")[0]
     print("PASS Accepted, Wrong Answer, TLE, MLE and pagination",flush=True)
     for lang,code in [("cpp",'#include <iostream>\nint main(){int x;std::cin>>x;std::cout<<x+1;}'),
@@ -132,7 +139,11 @@ def check():
         out=wait(x["job_id"])
         assert out["stdout"].strip()=="42", out
         assert out["program_us"]>0 and out["peak_kib"]>0 and not out["output_truncated"]
-    print("PASS stdin in C++, Java and Rust",flush=True)
+        judged=call("/jobs",dict(language=lang,code=code,timeout=1,memory_limit=512,
+            tests=[dict(stdin=str(i),expected=str(i+1)) for i in (9,15)]),A,202)
+        result=wait(judged["job_id"],seconds=90)
+        assert result["cases"]==["Accepted","Accepted"],result
+    print("PASS separate build timer and isolated repeated cases in four languages",flush=True)
     # Use a disposable lab only. Fill the configured limit while one job runs.
     blocker=submit("import time; time.sleep(6)",timeout=9)
     wait(blocker,running=True)
@@ -180,6 +191,21 @@ def check_aging_and_dlq():
     print("PASS owner-only DLQ listing and redrive", flush=True)
 
 def check_arena():
+    call("/battles", {"problem":"missing"},status=422)
+    for name in ("pairs","climb","random"):
+        info=call("/battles",{"problem":name})
+        assert info["key"] in ("peak","pairs","climb") and (name=="random" or info["key"]==name)
+        assert not ({"tests","hidden_cases","seed"} & info.keys())
+    # An attempt that echoes the hidden input must not reveal it on any channel.
+    base = "/battles/" + info["id"]
+    call(base + "/join", {}, B)
+    echo = "import sys\nx=input()\nprint('echo', x, flush=True)\nprint('echo', x, file=sys.stderr)"
+    job = call(base + "/submit", dict(language="python",code=echo),status=202)["job_id"]
+    with request.urlopen(request.Request(BASE+"/jobs/"+job+"/events",headers={"X-API-Key":A}),timeout=60) as events:
+        assert b"echo" not in events.read()
+    r = wait(job,seconds=90)
+    assert r["verdict"]=="Wrong Answer" and not r["stdout"] and not r["stderr"]
+    assert call("/jobs/"+job+"/submission")["tests"] == []
     room = call("/battles", {})
     base = "/battles/" + room["id"]
     code = "a=list(map(int,input().split()))\nprint(max(sum(a[i:j]) for i in range(len(a)) for j in range(i+1,len(a)+1)))"
@@ -201,9 +227,14 @@ def check_arena():
     call(base+"/submit",request_body,A,409)
     call("/jobs/"+first+"/submission",key=B,status=404)
     call("/jobs/"+second+"/submission",key=A,status=404)
-    assert wait(first)["verdict"]=="Accepted"
+    assert call("/jobs/"+first+"/submission")["tests"]==[]
+    first_result=wait(first,seconds=90)
+    assert first_result["verdict"]=="Accepted" and first_result["hidden"]
+    assert not first_result["stdout"] and not first_result["stderr"]
+    assert first_result["exit_code"] is None and first_result["program_us"] is None
+    assert call("/jobs/"+first)["exit_code"] is None
     winner = call(base)["winner"]
-    assert wait(second,key=B)["verdict"]=="Accepted"
+    assert wait(second,key=B,seconds=90)["verdict"]=="Accepted"
     state = call(base,key=B)
     assert winner in ("host","guest") and state["winner"] == winner
     for side in ("host","guest"):
@@ -215,7 +246,41 @@ def check_arena():
     print("PASS concurrent battle, fixed winner, private progress, time, memory and truncation",flush=True)
 
 
+def check_stress():
+    def program(code):
+        return dict(language="python",code=code)
+    body=dict(generator=program("print(input())"),fast=program("print(int(input())+1)"),
+              reference=program("print(1+int(input()))"),seed=22,rounds=200)
+    call("/jobs/stress",dict(body,rounds=501),status=422)
+    before=call("/stats")["total_jobs"]
+    key=str(uuid.uuid4())
+    ticket=call("/jobs/stress",body,status=202,idem=key)
+    job=ticket["job_id"]
+    assert call("/jobs/stress",body,status=202,idem=key)["job_id"]==job
+    call("/jobs/stress",body,status=409)
+    call("/jobs/"+job+"/result",key=B,status=404)
+    result=wait(job,seconds=210)
+    assert result["stress_report"]==dict(checked=200,hit=None),result
+    assert call("/stats")["total_jobs"]==before+1
+    body.update(generator=program("print(-126)"),fast=program("print(abs(int(input())))"),
+                reference=program("print(input())"))
+    job=call("/jobs/stress",body,status=202)["job_id"]
+    found=wait(job,seconds=90)["stress_report"]
+    assert found["checked"]==1 and found["hit"]["input"].strip()=="-1" and found["attempts"]<=12
+    body["generator"]=program("print('a'*66000)")
+    job=call("/jobs/stress",body,status=202)["job_id"]
+    rejected=wait(job,seconds=90)
+    assert rejected["status"]=="FAILED" and rejected["stress_report"] is None
+    body["generator"]=program("print(input())")
+    body["fast"]=program("import time; time.sleep(3)")
+    job=call("/jobs/stress",body,status=202)["job_id"]
+    timed=wait(job,seconds=90)
+    assert timed["status"]=="TIMEOUT" and not timed["stress_report"]
+    print("PASS single-job stress, budgets, minimization, privacy, truncation and deadlines",flush=True)
+
+
 if __name__ == "__main__":
     check()
     check_aging_and_dlq()
     check_arena()
+    check_stress()

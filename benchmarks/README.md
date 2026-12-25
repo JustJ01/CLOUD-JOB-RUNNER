@@ -1,48 +1,52 @@
 # Local benchmark results
 
-**Median throughput increased 48% from one to four workers at eight clients.** Each configuration has three complete 300-job runs. The [raw trials](runs/) include timing and CPU samples. The [summary](medians.json) reports the median across the three runs for each metric, including the median of the three per-run p95s. Two additional timed runs failed the correctness threshold and appear [below](#failed-and-interrupted-runs).
+On 25 December 2026 the runner completed **5,400 verified Python jobs in 18 trials** on Docker Desktop. Each of the six configurations had three 300-job trials with zero retries and zero HTTP failures. The tables give the median of each metric across the three runs, including the median of the three per-run p95s. See the [raw measurements](runs/), [medians](medians.json) and [excluded runs](#failed-and-interrupted-runs).
 
 ## Worker scaling
 
-Eight k6 virtual users kept submitting Python work as soon as the previous result arrived. The single-use pool was off. Each worker could execute one job at a time.
+Eight k6 clients submitted the next job as soon as they fetched the previous result. The warm pool was off. Each worker handled one job at a time.
 
-| Workers | Jobs/s by run | Median jobs/s | Queue p95 | Execution p95 | End-to-end p95 |
+| Workers | Jobs/s by run | Median jobs/s | Queue p95 (ms) | Execution p95 (ms) | End-to-end p95 (ms) |
 |---:|:---|---:|---:|---:|---:|
-| 1 | [1.699](runs/one-1.json) / [1.489](runs/one-2.json) / [1.336](runs/one-3.json) | **1.489** | 8,391.0 ms | 1,190.5 ms | 9,747.3 ms |
-| 2 | [1.806](runs/two-1.json) / [2.350](runs/two-2.json) / [2.035](runs/two-3.json) | **2.035** | 4,782.5 ms | 1,581.5 ms | 6,494.6 ms |
-| 4 | [2.827](runs/four-1.json) / [2.161](runs/four-2.json) / [2.206](runs/four-3.json) | **2.206** | 2,540.5 ms | 2,530.5 ms | 5,503.4 ms |
+| 1 | [1.485](runs/one-1.json) / [1.453](runs/one-2.json) / [1.332](runs/one-3.json) | **1.453** | 8,002.0 | 1,210.0 | 9,171.2 |
+| 2 | [1.567](runs/two-1.json) / [2.242](runs/two-2.json) / [1.963](runs/two-3.json) | **1.963** | 4,761.5 | 1,660.5 | 6,380.2 |
+| 4 | [2.327](runs/four-1.json) / [2.681](runs/four-2.json) / [2.437](runs/four-3.json) | **2.437** | 2,442.0 | 2,551.0 | 4,712.5 |
 
-Going from two to four workers added 8.4% throughput. Median wait fell from 2,010 to 1,120 ms while median execution increased from 690 to 1,180 ms. The slower executions offset some of the queueing benefit. In the second round, two workers actually finished more jobs per second than four.
+Median throughput rose **67.7%** from one to four workers and **24.1%** from two to four. With four workers, jobs spent less time waiting than with two workers (1,680 vs. 2,450 ms median) but occupied a worker longer (1,700 vs. 840 ms median). This limited the throughput gain.
 
 ## Was k6 sending enough work?
 
 | Workers | Clients | Jobs/s | Worker occupancy | Mean jobs queued | VM CPU | k6 CPU (one core) |
 |---:|---:|---:|---:|---:|---:|---:|
-| 1 | 8 | 1.489 | 99.19% | 6.70 | 33.13% | 3.99% |
-| 2 | 8 | 2.035 | 98.83% | 5.75 | 48.35% | 4.98% |
-| 4 | 8 | 2.206 | 98.34% | 3.77 | 58.45% | 4.26% |
-| 4 | 4 | 3.189 | 88.69% | 0.21 | 68.94% | 2.63% |
+| 1 | 8 | 1.453 | 99.18% | 6.85 | 26.39% | 3.20% |
+| 2 | 8 | 1.963 | 98.48% | 5.82 | 45.55% | 4.60% |
+| 4 | 8 | 2.437 | 97.91% | 3.77 | 52.23% | 4.92% |
+| 4 | 4 | 2.614 | 89.75% | 0.19 | 55.36% | 3.27% |
 
-Eight clients kept all four workers occupied over 98% of the time with nearly four jobs queued on average. k6 used less than 5% of a core in the median run. This argues against an underfed queue. Four clients on the same four workers produced [3.255](runs/four-vu4-1.json) / [3.189](runs/four-vu4-2.json) / [1.924](runs/four-vu4-3.json) jobs/s, beating eight clients in two of three rounds. Higher concurrency increased queueing and did not reliably increase throughput.
+With four workers, four clients achieved [2.030](runs/four-vu4-1.json) / [2.614](runs/four-vu4-2.json) / [2.740](runs/four-vu4-3.json) jobs/s. Doubling the client count raised occupancy and queue length while median throughput fell from 2.614 to 2.437 jobs/s. With eight clients, workers held claims for 97.91% of available time and an average of 3.77 jobs were queued. This suggests k6 supplied enough work. A worker can be occupied while waiting on Docker, disk or CPU. These samples cannot isolate a single bottleneck.
 
-The four-worker, eight-client VM CPU readings ranged from 47.74% to 85.50%. These measurements cannot separate Docker launch overhead, CPU contention, storage and VM scheduling. They give no evidence of sustained full-VM CPU saturation. Use the same client count for any worker-scaling claim.
-
-Occupancy is total time holding claims divided by the worker count and the interval from first insert to last completion. Mean queue length is the sum of waits divided by that same interval. VM CPU measures busy time across all four virtual processors from Linux `/proc/stat`, excluding idle and I/O wait. k6 CPU is the generator process’s utilization on the Windows host, where 100% means one logical CPU. Both CPU figures average samples taken approximately once a second. An occupied worker can be waiting for Docker or an I/O operation.
+Occupancy divides total time holding claims by worker count and the interval from first insert to last completion. Mean queue length divides the sum of queue waits by that interval. VM busy time comes from Linux `/proc/stat` across all four virtual processors, excluding idle time and I/O wait. The generator ran on Windows, where 100% k6 CPU means one logical processor. CPU figures average samples taken roughly once a second.
 
 ## Python under paced load
 
-Four clients each waited 800 ms after fetching a result. Four workers ran with the same Python image, program and 256 MB limit. With the pool enabled, each worker can prepare one single-use Python container. Misses still start cold. This comparison measures the setting as a whole, including replenishment.
+Four workers served four clients. Each client waited 800 ms after fetching a result. With the pool enabled, each worker can prepare one single-use Python container. A miss starts cold. The warm measurements include pool replenishment.
 
-| Mode | Execution medians by run (ms) | Median execution | Execution p95 | End-to-end p95 |
+| Mode | Execution medians by run (ms) | Median execution (ms) | Execution p95 (ms) | End-to-end p95 (ms) |
 |---|:---|---:|---:|---:|
-| Cold | [520](runs/cold-1.json) / [2,150](runs/cold-2.json) / [900](runs/cold-3.json) | 900 ms | 1,912.5 ms | 2,312.2 ms |
-| Warm | [490](runs/warm-1.json) / [635](runs/warm-2.json) / [710](runs/warm-3.json) | 635 ms | 2,021.0 ms | 2,324.0 ms |
+| Cold | [1,100](runs/cold-1.json) / [1,315](runs/cold-2.json) / [610](runs/cold-3.json) | 1,100 | 1,580.0 | 1,744.5 |
+| Warm | [550](runs/warm-1.json) / [710](runs/warm-2.json) / [420](runs/warm-3.json) | 550 | 1,190.5 | 1,399.6 |
 
-The median of the run medians fell **29.4% under paced Python load**, from 900 to 635 ms. Execution p95 rose by 108.5 ms. The direction of the median change was consistent across rounds, but its size varied substantially. The timeout runs and the restarts below limit this comparison. A fixed gain for other workloads would be misleading.
+Under paced Python load, enabling the pool **halved median execution time**, from 1,100 to 550 ms. The warm median was lower in each round. Execution p95 fell by 389.5 ms and end-to-end p95 fell by about 345 ms. In the first round, warm execution p95 was higher than cold. The comparison covers this setting, program and machine only. The workload uses ordinary one-program submissions, so it cannot quantify the benefit of compiling once for a multi-case judge.
 
 ## Crash recovery
 
-A separate [kill and restart test](recovery.json) used a single worker and a four-second Python job. The script waited for RUNNING, waited one more second, then issued SIGKILL to the lab worker and restarted it. The replacement claimed the same job ID **16.384 s** after the kill command. The verified result arrived after **20.830 s**. The timeline showed the first attempt as `RECOVERED` and the second as `COMPLETED`. Times include Docker commands, reaper polling and API observation. The stale threshold was 15 seconds in the lab and defaults to 60 seconds in the demo. This is one observation. A retry can repeat external side effects.
+In the [separate recovery trial](recovery.json), the script waited one second after observing RUNNING on a four-second Python job, then killed and restarted the only worker. The replacement claimed the same job **16.434 s** after the kill command and returned the verified result after **20.768 s**. The first attempt was marked `RECOVERED` and the second `COMPLETED` with one retry. This single observation includes Docker command time, reaper polling and API polling. The lab used a 15-second stale threshold. The demo defaults to 60 seconds. Retried jobs can repeat side effects.
+
+## Stress job lifecycle
+
+The [two-worker check](stress-lifecycle.json) used the default 60-second stale threshold and a 180-second attempt budget. A healthy 100-input job ran for **75.755 seconds** with one attempt and zero retries. Cancelling a second job after 50 of 100 inputs removed all three runner containers, including stopped ones.
+
+A scratch file written by the fast solution survived into its next iteration. A child process scheduled to write a different marker left no marker in this test. A new job saw no file. Each stress role reuses its own container, so avoid depending on a clean filesystem between inputs. Standard judge cases receive fresh containers. See [verification](../README.md#verification) for the test commands.
 
 ## How to read the measurements
 
@@ -54,9 +58,9 @@ A separate [kill and restart test](recovery.json) used a single worker and a fou
 
 ## Failed and interrupted runs
 
-- Two early pilots used guest wall time. One yielded 296 verified outputs after a negative runner duration broke output parsing. Another returned 300 outputs but included inverted database timestamps. The runners and benchmark now use Linux uptime for durations.
-- Docker stopped while preparing the first warm trial. A later Windows restart interrupted the second four-worker run. The script resumed from complete files after verifying the workload hash and VM configuration. Host background load and memory pressure varied across sessions.
-- The [first warm attempt](warm-incomplete.json) verified 294/300 results with six timeouts. A [cold attempt](cold-incomplete.json) verified 221/300 with 79 timeouts. Both had zero HTTP failures. They failed the k6 success threshold and were repeated without changing the timeout. The tables describe complete trials. They do not estimate availability or the probability of a timeout.
+- In an [earlier one-worker attempt](one-incomplete.json), k6 verified 122 of 300 results before job deadlines and HTTP 429 responses caused the trial to fail. The VM showed high disk I/O pressure during the backlog. The measurements do not establish a single cause.
+- A retry completed one trial before the session was interrupted during the next trial. After Docker restarted, the guest reported 4 KiB less RAM, so the configuration guard rejected the checkpoint. All 18 reported trials started from scratch with the same workload, 45-second deadline and success thresholds.
+- [Cold](cold-incomplete.json) and [warm](warm-incomplete.json) incomplete trials and [pilots](pilots/) predate the timing changes. They are excluded. Complete trials alone cannot estimate availability.
 
 ## Reproduce locally
 
@@ -70,4 +74,4 @@ npm --prefix web run build
 docker compose -p cjr-lab -f docker-compose.yml down
 ```
 
-For an interrupted study, `python scripts/bench.py --resume` skips saved trials. Use this flag only with checkpoints from that study. The [report validator](../scripts/report.py) verifies the raw runs and writes the anonymized data bundled into the next console build. See [the demo guide](../DEMO.md#reproducing-the-evidence) for browser tests and the offline file. The [telemetry check](telemetry.json) ran separately on mixed jobs.
+For an interrupted study, `python scripts/bench.py --resume` skips saved trials after comparing the workload, runner source hashes and VM configuration. Use this flag only with checkpoints from that study. The [report validator](../scripts/report.py) verifies the raw runs and writes the anonymized data bundled into the next console build. See [the demo guide](../DEMO.md#reproducing-the-evidence) for browser tests and the offline file. The [telemetry check](telemetry.json) ran separately on mixed jobs.

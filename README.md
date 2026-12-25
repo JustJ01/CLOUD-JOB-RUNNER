@@ -12,10 +12,10 @@ supply standard input or test cases, watch live stdout, and cancel a running
 local job. Inspect queue latency and retries in the optional monitoring stack.
 
 Explore the [worker timeline](showcase/workers.png) or the [judge](showcase/judge.png).
-In [local k6 tests](benchmarks/README.md), median throughput rose from **1.49 to
-2.21 Python jobs/s** as workers increased from one to four. Each worker count
-had three 300-job trials with eight clients. The report also covers client
-load, crash recovery and the single-use Python pool under paced load.
+In [local k6 trials](benchmarks/README.md) with eight clients, median throughput
+rose from **1.453 to 2.437 Python jobs/s** with one and four workers respectively.
+Under paced load, the single-use Python pool cut median execution time from
+1,100 to 550 ms. Each configuration had three 300-job trials.
 
 ![Cloud Job Runner showing the editor, queue and worker, output and recent jobs](showcase/preview.png)
 
@@ -27,8 +27,8 @@ load, crash recovery and the single-use Python pool under paced load.
 
 | Tool | Try it |
 |---|---|
-| [Break my code](showcase/arena.png) | Compare a fast solution with a reference on generated inputs. Seed 42 exposes a sign bug. The reducer gets the example down to `-6`. |
-| [Code battles](showcase/battle.png) | Race a second local account on the same five tests. Watch both scores change while each player’s source stays private. |
+| [Break my code](showcase/arena.png) | Compare two solutions on up to 500 generated inputs in one server-side job. Seed 42 exposes a sign bug. The reducer gets the example down to `-6`. |
+| [Code battles](showcase/battle.png) | Choose one of three problems or draw one at random. Race another local account on two fixed edge cases and three randomized hidden tests. Watch both scores change while each player’s source stays private. |
 | [Big-O estimator](showcase/complexity.png) | Plot median program time at five input sizes and compare linear, linearithmic and quadratic fits. Startup and noise can make the result inconclusive. |
 | [Language race](showcase/race.png) | Edit four solutions, check their answers and compare program time and peak resident memory side by side. |
 
@@ -110,7 +110,12 @@ client -> Axum API -> PostgreSQL job + outbox
   runtime, timeout, and resource-limit failures are final user outcomes.
 - Local runners have no network, a read-only root filesystem, no Linux
   capabilities, `no-new-privileges`, PID/CPU/memory limits, and bounded tmpfs.
-- Captured stdout and stderr are capped at 64 KiB each.
+- A local judge compiles once per attempt. Each case gets a fresh container
+  and its own program clock. The separate build deadline is 20 seconds.
+- A local worker renews its claim while it runs. Lost claims use the same
+  retry budget as other infrastructure failures and eventually reach the DLQ.
+- Captured stdout and stderr are capped at 64 KiB each. Battle jobs hide both
+  channels and the generated cases, including from the submitting player.
 
 See the [runner contract and retry rules](OPERATIONS.md#runner-results-and-retries).
 
@@ -157,13 +162,14 @@ on `POST /jobs` for safe client retries. See [input examples and verdicts](OPERA
 | Method | Path | Purpose |
 |---|---|---|
 | `POST` | `/jobs` | Submit a job |
+| `POST` | `/jobs/stress` | Run a generator and two solutions in [one bounded job](OPERATIONS.md#workload-limits) |
 | `GET` | `/jobs` | Page through this owner's jobs |
 | `GET` | `/jobs/:id` | Read job metadata |
 | `GET` | `/jobs/:id/submission` | Reopen your original source, inputs, tests and limits |
 | `GET` | `/jobs/:id/result` | Read status and output (`202` while pending) |
 | `POST` | `/jobs/:id/cancel` | Cancel a queued or locally running job |
 | `GET` | `/jobs/:id/events` | Receive live stdout snapshots over SSE |
-| `POST` | `/battles` | Create a room |
+| `POST` | `/battles` | Create a room for `peak`, `pairs`, `climb` or `random` |
 | `POST` | `/battles/:id/join` | Join the second seat or reconnect |
 | `GET` | `/battles/:id` | Read the problem, both scores and winner as a member |
 | `POST` | `/battles/:id/submit` | Send `language` and `code` for the server-selected cases |
@@ -213,7 +219,25 @@ Remove-Item Env:COMPOSE_PROJECT_NAME, Env:COMPOSE_FILE
 ```
 
 Build the language images with `./scripts/start.ps1` once before this run.
-The [benchmark guide](benchmarks/README.md) documents the separate crash and load tests.
+To exercise repeated worker loss, run `python scripts/test-judge-recovery.py`
+before `docker compose down` on this idle, single-worker lab. The script
+interrupts three attempts, checks the DLQ and waits for orphan cleanup.
+To check the stress job heartbeat, cancellation and scratch state, run the
+following with the lab images built and the main stack stopped. It uses two workers so one can
+reap stale claims while the other runs the long job.
+
+```powershell
+$env:COMPOSE_PROJECT_NAME = 'cjr-lab'
+$env:COMPOSE_FILE = 'docker-compose.yml'
+$env:REAPER_STALE_SECONDS = '60'
+docker compose up -d --no-build --scale worker=2 api worker
+python scripts/test-stress-lifecycle.py
+docker compose down
+Remove-Item Env:COMPOSE_PROJECT_NAME, Env:COMPOSE_FILE, Env:REAPER_STALE_SECONDS
+```
+
+See the [measured stress checks](benchmarks/stress-lifecycle.json) and the
+[benchmark guide](benchmarks/README.md) for the separate crash and load tests.
 
 For the interface, run the following from the repository root. The build
 produces a live console in `web/dist/index.html` and a static replay in

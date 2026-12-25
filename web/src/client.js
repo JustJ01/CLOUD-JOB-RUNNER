@@ -10,7 +10,7 @@ function auth() {
 export async function api(path, body) {
   const headers = auth();
   if (body !== undefined) headers["Content-Type"] = "application/json";
-  if (path === "/jobs" && body)
+  if ((path === "/jobs" || path === "/jobs/stress") && body)
     headers["Idempotency-Key"] = crypto.randomUUID();
   const result = await fetch(path, {
     headers,

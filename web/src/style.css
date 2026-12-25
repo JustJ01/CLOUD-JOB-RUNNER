@@ -1883,6 +1883,13 @@ dialog::backdrop {
   margin-top: 14px;
   flex-wrap: wrap;
 }
+#problem-field {
+  font-size: 13px;
+  color: var(--muted);
+}
+#battle-problem {
+  margin-left: 5px;
+}
 #room-link {
   font: 12px var(--mono);
   width: min(100%, 460px);
@@ -1950,6 +1957,7 @@ dialog::backdrop {
   font-weight: 550;
 }
 .arena-controls input,
+#battle-problem,
 #arena-lang {
   padding: 7px 8px;
   color: var(--ink);

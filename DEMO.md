@@ -10,8 +10,8 @@
 
 ## Find a bug and play a match
 
-1. Open **Arena → Break my code** and select **Run test**. With seed `42` the fast program takes absolute values, so it prints `6` for `-6`. The reference prints `-6`. Expand **Original failing input** to see what the generator produced. Replace `sum(abs(x) for x in values)` with `sum(values)` and run again.
-2. Select **Code battles → Create room → Copy invite** as `demo`. Open the link in a separate private browser window on the same computer, then sign in as `guest`. Avoid showing the sign-in keys during screen sharing. Both windows display **Peak streak**.
+1. Open **Arena → Break my code** and select **Run test**. With seed `42` the fast program takes absolute values, so it prints `6` for `-6`. The reference prints `-6`. This whole search uses a single job, even if you ask for 500 seeds. Expand **Original failing input** to see what the generator produced. Replace `sum(abs(x) for x in values)` with `sum(values)` and run again.
+2. Select **Code battles**, choose **Peak streak**, then **Create room → Copy invite** as `demo`. Open the link in a separate private browser window on the same computer, then sign in as `guest`. Avoid showing the sign-in keys during screen sharing. Both windows display **Peak streak** and share five hidden cases, two fixed edge cases and three drawn for this room. Later, try **Zero pairs**, **Uphill run** or **Surprise me**.
 3. Submit the Python starter as `demo`. It passes three cases before failing on an all-negative array. In the other window initialize `best = current = a[0]` and change the loop to `for x in a[1:]:`. Submit to see the other player reach 5/5. Both scoreboards show the winner. Each account can inspect its own submission.
 4. Try **Big-O estimator** and describe what the chart measures. Then choose **Language race** and compare the four correct results. One worker processes them in sequence. More workers allow overlap, which can also change the timings.
 
@@ -34,14 +34,20 @@ The standalone file offers **Play recording** for each tool. It replays the save
 - **Show parallel execution.** In **Workers → Live** run a batch of four. Pause the view and click an attempt. To add workers locally, run `docker compose -p cloudjobrunner -f docker-compose.yml up -d --no-deps --scale worker=4 worker`. Restore `worker=1` before showing the priority race.
 - **Stop a running job.** Clear the cases. Run `import time; print("started", flush=True); time.sleep(5)` and cancel it after the first line appears. The worker sees the cancellation and removes its own runner.
 - **Show ownership.** Sign out and use the guest key. This account has a separate history. Never reveal either key on screen.
-- **Explain a measurement.** Open the [benchmark report](benchmarks/README.md). Going from two to four workers improved median throughput by 8.4% at eight clients. Median queue wait fell from 2.01 s to 1.12 s, while median execution rose from 0.69 s to 1.18 s. Occupancy exceeded 98% even though VM CPU averaged below 60%. The measurements include Docker startup and waiting on shared resources.
+- **Explain a measurement.** Open the [benchmark report](benchmarks/README.md). Compare two and four workers at the same client count. At eight clients, throughput rose 24.1% from two to four workers. Median queue wait fell from 2.45 to 1.68 seconds while execution rose from 0.84 to 1.70 seconds. A worker can hold a job while waiting for Docker or disk I/O, so high occupancy alone cannot tell you whether the CPU is saturated.
 - **Follow a trace.** Start with `-Observe`, open the job details and use the job ID without hyphens in Jaeger. Explain the API span, queue wait and worker span.
+
+## Three bugs to explain
+
+- **Time limits.** I tried a 0.1-second sleep and a 1.8-second sleep with a one-second limit. Both timed out in the original run because Docker startup could exhaust the outer deadline. I separated the compilation budget and started timing each program inside the runner. The short sleep passed and the long one hit the limit near one second.
+- **Unbounded retries.** I found a path that requeued a stale job without charging a retry. I tied each claim to a heartbeat and counted each stale requeue against the retry budget. I interrupted the same job three times and saw two retries followed by a dead-letter entry. I also let a healthy stress job run past 60 seconds and saw a single attempt.
+- **Orphaned judge containers.** The worker needs to inspect a stopped container for an out-of-memory verdict. If it dies before removal, that container can stay behind. I interrupted a judge, then checked that a replacement worker removed the stopped runners after observing them on two sweeps. The sweeper leaves running containers alone.
 
 ## Questions worth preparing
 
 **What if Redis goes down after a database commit?** The outbox relay retries publication. A duplicate message can reach a worker, but a conditional PostgreSQL update only claims a queued job once. A worker crash and stale-job recovery can cause a later attempt. Avoid claiming exactly-once execution.
 
-**What does the time limit measure?** The worker gives a job its requested time plus two seconds of startup and cleanup slack. The UI measures runtime from the database claim to completion. That includes Docker startup and compilation. Memory is the configured limit, not measured consumption.
+**What does the time limit measure?** The local judge builds the program once with a 20-second compilation budget and runs each case in a fresh container. The requested time applies separately to each program, including interpreter or JVM startup. Job runtime also includes container startup and compilation. Peak RSS is the program’s observed maximum resident memory.
 
 **What about starvation?** Redis normally checks high priority first. An eligible queue head waiting at least 30 seconds by default can override priority. The oldest eligible head wins. The priority race uses fresh submissions on one idle worker.
 
@@ -68,7 +74,8 @@ npm run build
 ## Résumé wording
 
 - Built a multi-user code execution platform and online judge in Rust for Python, Java, C++ and Rust with priority scheduling, idempotent submissions, live output and automatic crash recovery.
-- Increased median local throughput by 48%, from 1.49 to 2.21 Python jobs/s, by scaling from one to four workers in k6 tests with eight clients and three 300-job runs per configuration.
-- Reduced median Python execution time by 29% under paced load using single-use prewarmed containers, from 900 to 635 ms across three complete trials per setting.
+- Raised median local throughput from 1.453 to 2.437 Python jobs/s by scaling from one to four workers in k6 tests with eight clients and three 300-job runs per setting.
+- Halved median Python execution time under paced load from 1,100 to 550 ms with single-use prewarmed containers.
+- Verified that a 75.755-second stress run completed with one attempt and zero retries, then cancelled a separate run halfway and confirmed that all three runner containers were removed.
 
-For the interview, mention that execution p95 increased slightly and two additional paced runs had timeouts. See the [full results](benchmarks/README.md#failed-and-interrupted-runs). An alternative reliability bullet is “Verified automatic recovery after killing a worker mid-job, with a replacement claiming the same job in 16.4 seconds and returning its result in 20.8 seconds in a local fault-injection test.”
+Use the [full results](benchmarks/README.md) to explain trial variability and the excluded runs. The Python workload measures single programs. A separate kill test with a 15-second stale threshold took 16.434 seconds to reclaim the job and 20.768 seconds to return its result.

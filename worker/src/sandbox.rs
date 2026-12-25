@@ -1,6 +1,8 @@
 use super::*;
+mod stress;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::{io, process::Stdio, sync::OnceLock};
+pub(super) use stress::run as stress;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     process::Child,
@@ -52,6 +54,7 @@ pub async fn init(prefix: &str) {
             "gVisor preflight failed, refusing to start"
         );
     }
+    tokio::spawn(sweep_stopped());
     if env::var("WARM_POOL").as_deref() == Ok("1") {
         let _ = WARM.set(Mutex::new(None));
         let prefix = prefix.to_string();
@@ -72,8 +75,57 @@ pub async fn init(prefix: &str) {
     }
 }
 
-// Both paths use the same shell transport. No untrusted data enters a
-// command string. The sandbox waits on stdin once and can run only one case.
+// Do not race an active worker reading State.OOMKilled. A stopped container
+// must be present on two consecutive sweeps, and removal is never forced.
+async fn sweep_stopped() {
+    let mut previous = std::collections::HashSet::<String>::new();
+    loop {
+        let list = timeout(
+            Duration::from_secs(10),
+            Command::new("docker")
+                .args([
+                    "ps",
+                    "-aq",
+                    "--no-trunc",
+                    "--filter",
+                    "label=cjr.judge=1",
+                    "--filter",
+                    "status=exited",
+                    "--filter",
+                    "status=dead",
+                    "--filter",
+                    "status=created",
+                ])
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await;
+        if let Ok(Ok(out)) = list {
+            if out.status.success() {
+                let current = String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                    .map(String::from)
+                    .collect::<std::collections::HashSet<_>>();
+                let stale = current.intersection(&previous).take(64).collect::<Vec<_>>();
+                if !stale.is_empty() {
+                    let _ = timeout(
+                        Duration::from_secs(10),
+                        Command::new("docker")
+                            .arg("rm")
+                            .args(stale)
+                            .kill_on_drop(true)
+                            .output(),
+                    )
+                    .await;
+                }
+                previous = current;
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(30)).await;
+    }
+}
+
 fn launch(prefix: &str, language: &str, memory: i32, judge: bool) -> io::Result<Runner> {
     let name = format!("cjrun-{}", Uuid::new_v4().simple());
     let mut cmd = Command::new("docker");
@@ -107,27 +159,13 @@ fn launch(prefix: &str, language: &str, memory: i32, judge: bool) -> io::Result<
         "--tmpfs",
         "/work:rw,nosuid,exec,mode=1777,size=64m",
         "--stop-timeout=1",
-        "--entrypoint=/bin/sh",
+        "--entrypoint=/local.sh",
     ]);
     if env::var("RUNNER_RUNTIME").as_deref() == Ok("runsc") {
         cmd.arg("--runtime=runsc");
     }
     let child = cmd
         .arg(format!("{prefix}{language}:latest"))
-        .args([
-            "-c",
-            r#"
-        set -eu
-        IFS= read -r JOB_ID || exit 0
-        IFS= read -r code
-        IFS= read -r input
-        IFS= read -r limit
-        JOB_CODE=$(printf %s "$code" | base64 -d)
-        export JOB_ID JOB_CODE CJR_STREAM=1
-        printf %s "$input" | base64 -d > /work/stdin
-        exec timeout -s KILL "$limit" /runner.sh < /work/stdin
-    "#,
-        ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -138,6 +176,7 @@ fn launch(prefix: &str, language: &str, memory: i32, judge: bool) -> io::Result<
 
 fn failure(reason: String, retryable: bool) -> RunResult {
     RunResult {
+        report: None,
         usage: Usage::default(),
         oom_killed: None,
         status: "FAILED",
@@ -148,20 +187,43 @@ fn failure(reason: String, retryable: bool) -> RunResult {
     }
 }
 
-async fn drive(job: &Job, db: &PgPool, runner: &mut Runner, input: &str) -> io::Result<RunResult> {
+enum Phase<'a> {
+    Build(&'a mut Vec<u8>),
+    Once(&'a str),
+    Run(&'a [u8], &'a str),
+}
+
+async fn drive(
+    job: &Job,
+    db: &PgPool,
+    runner: &mut Runner,
+    phase: Phase<'_>,
+) -> io::Result<RunResult> {
     let child = &mut runner.child;
+    let source = job.code.as_deref().unwrap_or_default().as_bytes();
+    let (name, input, bytes) = match &phase {
+        Phase::Build(_) => ("build", "", source),
+        Phase::Once(input) => ("once", *input, source),
+        Phase::Run(artifact, input) => ("run", *input, *artifact),
+    };
     let data = format!(
-        "{}\n{}\n{}\n{}\n",
-        job.id,
-        STANDARD.encode(job.code.as_deref().unwrap_or_default()),
+        "{} {} {}\n{}\n{}",
+        name,
+        job.language,
+        job.timeout_seconds,
         STANDARD.encode(input),
-        job.timeout_seconds + 3
+        STANDARD.encode(bytes)
     );
     let mut writer = child.stdin.take().unwrap();
     writer.write_all(data.as_bytes()).await?;
     drop(writer);
     let mut log = child.stderr.take().unwrap();
-    let mut result = child.stdout.take().unwrap().take(1024 * 1024);
+    let cap = if matches!(phase, Phase::Build(_)) {
+        13 * 1024 * 1024
+    } else {
+        1024 * 1024
+    };
+    let mut result = child.stdout.take().unwrap().take(cap);
     let mut stdout = Vec::new();
     let mut live = Vec::new();
     let mut tick = tokio::time::interval(Duration::from_millis(180));
@@ -178,7 +240,7 @@ async fn drive(job: &Job, db: &PgPool, runner: &mut Runner, input: &str) -> io::
                 if open{
                    let len=live.len();
                    live.extend_from_slice(&chunk[..n.min(65536-len)]);
-                   dirty|=live.len()>len;
+                   dirty|=!job.hidden && live.len()>len;
                 }
             }
             n=result.read_buf(&mut stdout),if !done=>{done=n?==0;}
@@ -195,6 +257,19 @@ async fn drive(job: &Job, db: &PgPool, runner: &mut Runner, input: &str) -> io::
         }
     }
     let status = child.wait().await?;
+    if let Phase::Build(artifact) = phase {
+        if status.success()
+            && stdout.starts_with(b"CJR-BUILD\n")
+            && stdout.len() > 10
+            && stdout.len() <= 12 * 1024 * 1024 + 10
+        {
+            *artifact = stdout.split_off(10);
+            return Ok(RunResult {
+                status: "COMPLETED",
+                ..failure(String::new(), false)
+            });
+        }
+    }
     let output = std::process::Output {
         status,
         stdout,
@@ -202,7 +277,22 @@ async fn drive(job: &Job, db: &PgPool, runner: &mut Runner, input: &str) -> io::
     };
     let r = cloud_job_runner_execution::classify_runner_output(&output, &job.language);
     let data = serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap_or_default();
+    if data["usage"]["timed_out"] == true {
+        return Ok(RunResult {
+            status: "TIMEOUT",
+            usage: Usage {
+                program_us: data["usage"]["program_us"].as_i64(),
+                peak_kib: data["usage"]["peak_kib"].as_i64(),
+                truncated: data["output_truncated"] == true,
+            },
+            ..failure("Program exceeded its time limit".into(), false)
+        });
+    }
+    if output.status.success() && data["runner_status"] != "success" {
+        return Ok(failure("Runner returned an invalid response".into(), true));
+    }
     Ok(RunResult {
+        report: None,
         usage: Usage {
             program_us: data["usage"]["program_us"].as_i64().filter(|v| *v >= 0),
             peak_kib: data["usage"]["peak_kib"].as_i64().filter(|v| *v > 0),
@@ -217,7 +307,7 @@ async fn drive(job: &Job, db: &PgPool, runner: &mut Runner, input: &str) -> io::
     })
 }
 
-async fn execute(job: &Job, db: &PgPool, prefix: &str, input: &str) -> RunResult {
+async fn execute(job: &Job, db: &PgPool, prefix: &str, phase: Phase<'_>) -> RunResult {
     let judge = job.cases != "[]";
     let warm = if let (Some(pool), "python", 256) = (
         WARM.get().filter(|_| !judge),
@@ -235,9 +325,16 @@ async fn execute(job: &Job, db: &PgPool, prefix: &str, input: &str) -> RunResult
         Ok(r) => r,
         Err(e) => return failure(format!("Runner start: {e}"), true),
     };
+    // Only the in-container supervisor can declare TLE. A broken Docker
+    // transport or startup watchdog is an infrastructure failure.
+    let extra = if matches!(phase, Phase::Run(..)) {
+        0
+    } else {
+        20
+    };
     let mut run = timeout(
-        Duration::from_secs((job.timeout_seconds + 2) as u64),
-        drive(job, db, &mut runner, input),
+        Duration::from_secs(30 + extra + job.timeout_seconds as u64),
+        drive(job, db, &mut runner, phase),
     )
     .await;
     if judge {
@@ -284,10 +381,7 @@ async fn execute(job: &Job, db: &PgPool, prefix: &str, input: &str) -> RunResult
         .await;
     }
     match run {
-        Err(_) => RunResult {
-            status: "TIMEOUT",
-            ..failure("Execution timed out".into(), false)
-        },
+        Err(_) => failure("Container watchdog expired".into(), true),
         Ok(Err(e)) => failure(format!("Runner transport: {e}"), true),
         Ok(Ok(r)) => r,
     }
@@ -313,11 +407,30 @@ pub(super) async fn judge(job: &Job, db: &PgPool, prefix: &str) -> (RunResult, V
         serde_json::from_str(&job.cases).expect("API stores validated test cases");
     let mut verdicts = Vec::new();
     if cases.is_empty() {
-        return (execute(job, db, prefix, &job.input).await, verdicts);
+        return (
+            execute(job, db, prefix, Phase::Once(&job.input)).await,
+            verdicts,
+        );
+    }
+    let mut artifact = Vec::new();
+    if cases.len() > 1 {
+        let build = execute(job, db, prefix, Phase::Build(&mut artifact)).await;
+        if build.status != "COMPLETED" || artifact.is_empty() {
+            if !build.retryable {
+                verdicts.push(verdict(&build, ""));
+            }
+            return (build, verdicts);
+        }
     }
     let mut last = None;
     for case in cases {
-        let result = execute(job, db, prefix, case["stdin"].as_str().unwrap_or_default()).await;
+        let input = case["stdin"].as_str().unwrap_or_default();
+        let phase = if artifact.is_empty() {
+            Phase::Once(input)
+        } else {
+            Phase::Run(&artifact, input)
+        };
+        let result = execute(job, db, prefix, phase).await;
         if result.retryable {
             return (result, vec![]);
         }

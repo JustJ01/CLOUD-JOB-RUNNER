@@ -9,7 +9,8 @@ RUN apk add --no-cache bash jq
 
 COPY --from=meter /meter /usr/local/bin/cjr-meter
 COPY java/runner.sh /runner.sh
-RUN chmod 0555 /runner.sh
+COPY local.sh /local.sh
+RUN chmod 0555 /runner.sh /local.sh
 
 USER 65534:65534
 

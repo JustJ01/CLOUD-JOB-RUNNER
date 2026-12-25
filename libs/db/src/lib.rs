@@ -85,6 +85,12 @@ pub fn migration_steps() -> Vec<&'static str> {
              ADD COLUMN IF NOT EXISTS program_us BIGINT,
              ADD COLUMN IF NOT EXISTS peak_kib BIGINT,
              ADD COLUMN IF NOT EXISTS output_truncated BOOLEAN NOT NULL DEFAULT FALSE",
+        "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS heartbeat_at TIMESTAMPTZ,
+            ADD COLUMN IF NOT EXISTS stress_spec TEXT,
+            ADD COLUMN IF NOT EXISTS stress_checked INT NOT NULL DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS stress_report TEXT",
+        "ALTER TABLE battle_rooms ADD COLUMN IF NOT EXISTS problem TEXT NOT NULL DEFAULT 'peak',
+            ADD COLUMN IF NOT EXISTS hidden_cases TEXT",
         "CREATE INDEX IF NOT EXISTS battle_attempts ON jobs(battle_id,owner,created_at DESC) WHERE battle_id IS NOT NULL",
         "CREATE OR REPLACE FUNCTION award_battle() RETURNS TRIGGER LANGUAGE plpgsql AS $$
          BEGIN
@@ -115,7 +121,7 @@ pub fn migration_steps() -> Vec<&'static str> {
              VALUES(NEW.id,NEW.batch_nonce,NEW.worker_id,NEW.started_at);
            ELSIF OLD.status='RUNNING' AND NEW.status<>'RUNNING' THEN
              UPDATE job_attempts SET ended_at=COALESCE(NEW.completed_at,clock_timestamp()),
-               outcome=CASE WHEN NEW.status='QUEUED' AND NEW.retry_count=OLD.retry_count THEN 'RECOVERED'
+               outcome=CASE WHEN NEW.status='QUEUED' AND NEW.stderr='Worker heartbeat expired' THEN 'RECOVERED'
                             WHEN NEW.status='QUEUED' THEN 'RETRY' ELSE NEW.status END
                WHERE job_id=NEW.id AND generation=OLD.batch_nonce AND ended_at IS NULL;
            END IF;

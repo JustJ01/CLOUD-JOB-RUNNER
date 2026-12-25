@@ -2,7 +2,7 @@ import { api, wait, hasKey } from "./client.js";
 import { languages } from "./samples.js";
 import { createEditor } from "./editor.js";
 import { validate } from "./model.js";
-import { stress, measureGrowth } from "./experiments.js";
+import { stressRequest, measureGrowth } from "./experiments.js";
 import {
   answer,
   stressDefaults,
@@ -27,13 +27,13 @@ const problems = {
     "Find a counterexample",
     "The generator reads one integer seed and writes a test input. Both solutions get the same input. The test stops on the first disagreement.",
     "Run test",
-    "Up to 10 seeds, two solutions at a time, plus four attempts to shorten a failing input. Check that shorter inputs still meet your problem’s rules.",
+    "One job tests up to 500 seeds in 3 minutes. Each program gets 2 seconds per input. Files can persist between iterations of the same program. Check that reduced inputs still meet your problem’s rules.",
   ],
   battle: [
     "Peak streak",
     "Read a line of integers and print the largest sum of a non-empty contiguous segment. Example · 3 -2 5 -1 gives 6.",
     "Submit",
-    "Local rooms only. Both players have the same five cases. Attempts use the regular submission quota.",
+    "Each room has five hidden tests shared by both players. The first solution to pass them all wins.",
   ],
   growth: [
     "How does runtime grow?",
@@ -81,6 +81,39 @@ export function setupArena({ replay, refresh, inspect, toast }) {
     ),
   };
   const drafts = structuredClone(defaults);
+  const picker = $("battle-problem");
+  const previews = {
+    peak: problems.battle[1],
+    pairs:
+      "Count pairs of indices i < j whose values sum to zero. Example · 2 -2 2 0 0 gives 3.",
+    climb:
+      "Find the length of the longest strictly increasing contiguous segment. Example · 2 2 3 5 1 gives 3.",
+    random: "Create a room to draw one of the three problems.",
+  };
+  let chosen = "peak";
+  const solutions = { peak: drafts.battle };
+  const original = defaults.battle;
+  function showProblem(key) {
+    $("task-title").textContent = picker.selectedOptions[0].textContent;
+    $("task-text").textContent = previews[key];
+    if (key === chosen) return;
+    save();
+    chosen = key;
+    defaults.battle = structuredClone(original);
+    if (chosen !== "peak") {
+      defaults.battle.python.code =
+        "values = list(map(int, input().split()))\n# Write your solution here.";
+      for (const s of Object.values(defaults.battle))
+        s.code = s.code.replace(
+          "Update the best segment.",
+          "Write your solution here.",
+        );
+    }
+    drafts.battle = solutions[chosen] ??= structuredClone(defaults.battle);
+    setFile(file);
+  }
+  picker.onchange = () => showProblem(picker.value);
+  if (replay) $("rounds").value = "4";
   for (const [key, v] of Object.entries(languages))
     lang.add(new Option(v.label, key));
   const save = () => {
@@ -135,6 +168,7 @@ export function setupArena({ replay, refresh, inspect, toast }) {
       el.setAttribute("aria-pressed", el.dataset.game === mode);
       el.disabled = Boolean(running);
     }
+    picker.disabled = Boolean(running) || joining;
     $("new-room").disabled = Boolean(running) || joining;
   }
   function render(which) {
@@ -152,6 +186,7 @@ export function setupArena({ replay, refresh, inspect, toast }) {
           : "";
     $("invitation").hidden = mode !== "battle" || replay;
     $("new-room").hidden = !roomId;
+    $("problem-field").hidden = Boolean(roomId);
     $("seed-label").hidden = $("round-label").hidden = mode !== "stress";
     $("race-label").hidden = mode !== "race";
     lang.hidden = mode === "race";
@@ -194,6 +229,7 @@ export function setupArena({ replay, refresh, inspect, toast }) {
     if (mode === "race")
       raceResult(initialRace(), answer(Number($("race-size").value) || 100000));
     if (mode === "battle") {
+      if (!replay && !roomId) showProblem(picker.value);
       $("room-link").hidden = $("copy-room").hidden = !roomId;
       intro(
         replay ? "Replay two players" : "Two players, one problem",
@@ -212,7 +248,12 @@ export function setupArena({ replay, refresh, inspect, toast }) {
     }));
   }
   function showRoom(r) {
+    if (r.key !== chosen) {
+      picker.value = r.key;
+      showProblem(r.key);
+    }
     room = r;
+    $("task-title").textContent = r.title;
     score(r);
     $("task-text").textContent =
       r.problem + " Example · " + r.example.join(" → ");
@@ -284,7 +325,7 @@ export function setupArena({ replay, refresh, inspect, toast }) {
   };
   async function fight() {
     if (!roomId) {
-      const created = await api("/battles", {});
+      const created = await api("/battles", { problem: picker.value });
       location.hash = "arena/battle/" + created.id;
       return;
     }
@@ -429,6 +470,54 @@ export function setupArena({ replay, refresh, inspect, toast }) {
     );
     ensure(task);
   }
+  async function runStress(task, group) {
+    const rounds = $("rounds").valueAsNumber;
+    const seed = $("seed").valueAsNumber;
+    const request = stressRequest(group, seed, rounds);
+    for (const program of Object.values(group)) {
+      const invalid = validate(program.code);
+      if (invalid) throw Error(invalid);
+    }
+    intro("Submitting stress test", "One job will run all three programs.");
+    const { job_id: id } = await api("/jobs/stress", request);
+    task.jobs.add(id);
+    try {
+      while (true) {
+        if (task.cancelled) {
+          await cancelJob(id);
+          ensure(task);
+        }
+        const result = await api("/jobs/" + id + "/result");
+        ensure(task);
+        if (result.status === "COMPLETED" && result.stress_report) {
+          stressResult(result.stress_report);
+          return;
+        }
+        if (!["RUNNING", "QUEUED"].includes(result.status))
+          throw Error(result.stderr || result.status);
+        const count = result.stress_checked;
+        intro(
+          result.status === "QUEUED"
+            ? "Queued"
+            : count
+              ? "Comparing solutions"
+              : "Preparing programs",
+          "Starting seed " +
+            seed +
+            " · " +
+            (count
+              ? "Checked through seed " + (seed + count - 1)
+              : "Waiting for the first results"),
+        );
+        $("arena-output").append(
+          track("Generated inputs", count + " of " + rounds, count / rounds),
+        );
+        await wait(450);
+      }
+    } finally {
+      task.jobs.delete(id);
+    }
+  }
   async function start() {
     if (running) return stop();
     save();
@@ -442,29 +531,7 @@ export function setupArena({ replay, refresh, inspect, toast }) {
       if (replay) return await play(task);
       if (mode === "battle") return await fight();
       if (mode === "stress") {
-        const rounds = $("rounds").valueAsNumber;
-        const result = await stress(
-          { ...group, rounds, seed: $("seed").valueAsNumber },
-          run,
-          (p) => {
-            ensure(task);
-            intro(
-              p.phase,
-              "Seed " +
-                p.seed +
-                (p.attempt ? " · Reduction " + p.attempt + " of 4" : ""),
-            );
-            $("arena-output").append(
-              track(
-                "Iteration " + (p.i + 1),
-                "Up to " + rounds,
-                (p.i + 1) / rounds,
-              ),
-            );
-          },
-        );
-        ensure(task);
-        stressResult(result);
+        await runStress(task, group);
       } else if (mode === "growth") {
         const points = await measureGrowth(
           group.solution,
@@ -511,7 +578,12 @@ export function setupArena({ replay, refresh, inspect, toast }) {
         : "";
     if (!active || (mode && (mode !== selected || target !== roomId))) {
       save();
-      if (running && mode !== "battle") stop();
+      if (
+        running &&
+        mode !== "battle" &&
+        (mode !== "stress" || active || replay)
+      )
+        stop();
     }
     if (!active) return;
     if (mode !== selected || target !== roomId) {

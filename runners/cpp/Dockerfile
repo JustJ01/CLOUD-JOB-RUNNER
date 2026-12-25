@@ -9,6 +9,7 @@ RUN apt-get update && apt-get install -y jq && rm -rf /var/lib/apt/lists/*
 
 COPY --from=meter /meter /usr/local/bin/cjr-meter
 COPY cpp/runner.sh /runner.sh
-RUN chmod 0555 /runner.sh
+COPY local.sh /local.sh
+RUN chmod 0555 /runner.sh /local.sh
 USER 65534:65534
 ENTRYPOINT ["/runner.sh"]

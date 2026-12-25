@@ -2,3 +2,4 @@
 !meter.c
 !*/Dockerfile
 !*/runner.sh
+!local.sh

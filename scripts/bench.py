@@ -40,9 +40,15 @@ def crash():
     else:
         raise TimeoutError("orphan not reclaimed")
     assert "recovered" in wait(job)["stdout"]
-    result=dict(job_id=job, first_started=first["started_at"],second_started=state["started_at"],
+    finished = round(time.monotonic()-origin,3)
+    attempts = sorted((a for a in call("/timeline")["attempts"] if a["job_id"] == job),
+                      key=lambda a: a["attempt"])
+    outcomes = [a["status"] for a in attempts]
+    assert outcomes == ["RECOVERED", "COMPLETED"] and state["retry_count"] == 1, outcomes
+    result=dict(attempts=outcomes, retry_count=state["retry_count"],
+                first_started=first["started_at"],second_started=state["started_at"],
                 stale_seconds=int(os.environ["REAPER_STALE_SECONDS"]),
-                kill_to_reclaim_seconds=reclaimed,kill_to_result_seconds=round(time.monotonic()-origin,3))
+                kill_to_reclaim_seconds=reclaimed,kill_to_result_seconds=finished)
     (RESULTS/"recovery.json").write_text(json.dumps(result,indent=2))
     print(result,flush=True)
 

@@ -110,6 +110,14 @@
     <div class="arena-intro">
       <h2 id="task-title"></h2><p id="task-text"></p>
       <div id="invitation" class="actions" hidden>
+        <label id="problem-field">Problem
+          <select id="battle-problem">
+            <option value="peak">Peak streak</option>
+            <option value="pairs">Zero pairs</option>
+            <option value="climb">Uphill run</option>
+            <option value="random">Surprise me</option>
+          </select>
+        </label>
         <button id="new-room" class="btn">New room</button>
         <input id="room-link" aria-label="Local room link" readonly hidden>
         <button id="copy-room" class="btn" hidden>Copy invite</button>
@@ -125,8 +133,8 @@
         </div>
         <div id="arena-editor"></div>
         <div class="arena-controls">
-          <label id="seed-label">First seed <input id="seed" type="number" min="0" max="2147483600" value="42"></label>
-          <label id="round-label">Iterations <input id="rounds" type="number" min="1" max="10" value="4"></label>
+          <label id="seed-label">First seed <input id="seed" type="number" min="0" max="2147483647" value="42"></label>
+          <label id="round-label">Iterations <input id="rounds" type="number" min="1" max="500" value="100"></label>
           <label id="race-label" hidden>N <input id="race-size" type="number" min="1" max="1000000" value="100000"></label>
           <span id="arena-mode"></span>
           <button class="btn primary" id="arena-run">Run test</button>

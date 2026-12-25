@@ -52,10 +52,13 @@ try {
   };
   const start = async () => {
     await p.click("#arena-run");
-    await p.waitForFunction(() =>
-      ["Recorded", "Finished", "Check run"].includes(
-        document.querySelector("#arena-state").textContent,
-      ),
+    await p.waitForFunction(
+      () =>
+        ["Recorded", "Finished", "Check run"].includes(
+          document.querySelector("#arena-state").textContent,
+        ),
+      null,
+      { timeout: offline ? 60000 : 240000 },
     );
     if ((await p.textContent("#arena-state")) === "Check run")
       throw Error(await p.textContent("#arena-output"));
@@ -81,6 +84,11 @@ try {
     await start();
     assert.match(await p.textContent("#arena-output"), /Opponent won/);
   } else {
+    await p.selectOption("#battle-problem", "pairs");
+    assert.equal(await p.textContent("#task-title"), "Zero pairs");
+    await p.selectOption("#battle-problem", "climb");
+    assert.equal(await p.textContent("#task-title"), "Uphill run");
+    await p.selectOption("#battle-problem", "peak");
     await p.click("#arena-run");
     await p.locator("#room-link:visible").waitFor();
     const link = await p.inputValue("#room-link");

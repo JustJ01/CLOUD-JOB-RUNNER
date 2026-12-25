@@ -71,6 +71,9 @@ struct JobAccepted {
 }
 
 struct OutputRow {
+    hidden: bool,
+    stress_checked: i32,
+    stress_report: Option<String>,
     program_us: Option<i64>,
     peak_kib: Option<i64>,
     output_truncated: bool,
@@ -90,6 +93,9 @@ impl<'r> FromRow<'r, PgRow> for OutputRow {
     fn from_row(row: &'r PgRow) -> Result<Self, sqlx::Error> {
         Ok(Self {
             id: row.try_get("id")?,
+            hidden: row.try_get("hidden")?,
+            stress_checked: row.try_get("stress_checked")?,
+            stress_report: row.try_get("stress_report")?,
             program_us: row.try_get("program_us")?,
             peak_kib: row.try_get("peak_kib")?,
             output_truncated: row.try_get("output_truncated")?,
@@ -145,10 +151,13 @@ impl<'r> FromRow<'r, PgRow> for JobDetail {
 
 // Keep code, input, test data and outputs out of polling and history queries.
 const METADATA: &str = "SELECT id, verdict, status, language, priority, timeout_seconds,
-    memory_limit_mb, retry_count, exit_code, created_at, started_at, completed_at, dlq_at FROM jobs";
+    memory_limit_mb, retry_count, CASE WHEN battle_id IS NULL THEN exit_code END AS exit_code, created_at, started_at, completed_at, dlq_at FROM jobs";
 
 #[derive(Serialize, ToSchema)]
 struct JobResult {
+    hidden: bool,
+    stress_checked: i32,
+    stress_report: Option<serde_json::Value>,
     program_us: Option<i64>,
     peak_kib: Option<i64>,
     output_truncated: bool,
@@ -294,7 +303,87 @@ async fn create_job(
     headers: HeaderMap,
     Json(input): Json<JobRequest>,
 ) -> Result<(StatusCode, Json<JobAccepted>), ApiError> {
-    enqueue(state, owner, headers, input, None).await
+    enqueue(state, owner, headers, input, None, None).await
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct Program {
+    language: String,
+    code: String,
+}
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct StressRequest {
+    generator: Program,
+    fast: Program,
+    reference: Program,
+    seed: u32,
+    rounds: u32,
+}
+
+#[utoipa::path(post,path="/jobs/stress",request_body=StressRequest,
+    responses((status=202,body=JobAccepted),(status=409,description="Stress test already active"),(status=429,description="Quota reached")))]
+async fn create_stress(
+    State(state): State<AppState>,
+    Extension(Tenant(owner)): Extension<Tenant>,
+    headers: HeaderMap,
+    Json(request): Json<StressRequest>,
+) -> Result<(StatusCode, Json<JobAccepted>), ApiError> {
+    let StressRequest {
+        generator,
+        fast,
+        reference,
+        seed,
+        rounds,
+    } = request;
+    if !(1..=500).contains(&rounds) || seed > 2_147_483_647 - (rounds - 1) {
+        return Err(ApiError::BadRequest(
+            "Use 1 to 500 iterations and seeds up to 2147483647.".into(),
+        ));
+    }
+    for p in [&generator, &fast, &reference] {
+        if !matches!(p.language.as_str(), "python" | "cpp" | "java" | "rust")
+            || p.code.is_empty()
+            || p.code.len() > 100_000
+            || p.code.contains('\0')
+        {
+            return Err(ApiError::BadRequest(
+                "Each program needs a supported language and 1 to 100000 source bytes.".into(),
+            ));
+        }
+    }
+    let spec=serde_json::json!({"generator":generator,"reference":reference,"seed":seed,"rounds":rounds}).to_string();
+    let input = JobRequest {
+        language: fast.language,
+        code: fast.code,
+        stdin: String::new(),
+        tests: vec![],
+        priority: "LOW".into(),
+        timeout: 2.min(state.max_timeout),
+        memory_limit: 256.min(state.max_memory),
+    };
+    enqueue(state, owner, headers, input, None, Some(spec)).await
+}
+
+// Both callers hold the owner lock, including when redriving a failed job.
+async fn check_stress_slot(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    owner: &str,
+) -> Result<(), ApiError> {
+    let busy = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT FROM jobs WHERE owner=$1 AND stress_spec IS NOT NULL
+         AND status IN ('QUEUED','RUNNING','SCHEDULED'))",
+    )
+    .bind(owner)
+    .fetch_one(&mut **tx)
+    .await?;
+    if busy {
+        return Err(ApiError::Conflict(
+            "An active stress test already exists for this account.".into(),
+        ));
+    }
+    Ok(())
 }
 
 async fn enqueue(
@@ -303,6 +392,7 @@ async fn enqueue(
     headers: HeaderMap,
     input: JobRequest,
     room: Option<Uuid>,
+    stress: Option<String>,
 ) -> Result<(StatusCode, Json<JobAccepted>), ApiError> {
     let started = std::time::SystemTime::now();
     if input.stdin.len() > 65536
@@ -319,11 +409,11 @@ async fn enqueue(
             "Use stdin or up to 8 tests with at most 64 KiB per field, no null input".into(),
         ));
     }
-    if (!input.stdin.is_empty() || !input.tests.is_empty())
+    if (room.is_some() || stress.is_some() || !input.stdin.is_empty() || !input.tests.is_empty())
         && env::var("EXECUTION_MODE").as_deref() == Ok("batch-submit")
     {
         return Err(ApiError::BadRequest(
-            "Judge and stdin require local execution".into(),
+            "Arena, judging and stdin require local execution".into(),
         ));
     }
     if !matches!(input.language.as_str(), "cpp" | "rust" | "python" | "java") {
@@ -360,12 +450,19 @@ async fn enqueue(
                 .ok_or_else(|| ApiError::BadRequest("Invalid Idempotency-Key".into()))
         })
         .transpose()?;
-    let hash = Sha256::digest(serde_json::to_vec(&input).map_err(|_| ApiError::Internal)?).to_vec();
+    let mut digest = Sha256::new();
+    digest.update(serde_json::to_vec(&input).map_err(|_| ApiError::Internal)?);
+    if let Some(spec) = &stress {
+        digest.update(spec.as_bytes());
+    }
+    let hash = digest.finalize().to_vec();
     let mut tx = state.db.begin().await?;
     access::lock(&mut tx, &owner).await?;
-    if let Some(id) = room {
-        battles::reserve(&mut tx, id, &owner).await?;
-    }
+    let cases = if let Some(id) = room {
+        battles::reserve(&mut tx, id, &owner).await?
+    } else {
+        serde_json::to_string(&input.tests).map_err(|_| ApiError::Internal)?
+    };
     if let Some(k) = key {
         if let Some((id, stored)) = sqlx::query_as::<_, (Uuid, Vec<u8>)>(
             "SELECT id,request_hash FROM jobs WHERE owner=$1 AND request_key=$2",
@@ -389,8 +486,10 @@ async fn enqueue(
             ));
         }
     }
+    if stress.is_some() {
+        check_stress_slot(&mut tx, &owner).await?;
+    }
     state.access.reserve(&mut tx, &owner).await?;
-    let cases = serde_json::to_string(&input.tests).map_err(|_| ApiError::Internal)?;
     let id = Uuid::new_v4();
     // Offload large code to the artifact backend (None = stored inline).
     let code_storage_key = state
@@ -407,8 +506,8 @@ async fn enqueue(
     // Transactional outbox: job row + outbox row commit atomically, so a
     // queue failure below can never strand a QUEUED job without a message.
     let staged = async {
-        sqlx::query("INSERT INTO jobs (id, status, language, code, code_storage_key, priority, timeout_seconds, memory_limit_mb,owner,request_key,request_hash,input_text,cases,battle_id) VALUES ($1, 'QUEUED', $2, $3, $4, $5, $6, $7,$8,$9,$10,$11,$12,$13)")
-            .bind(id).bind(&input.language).bind(inline_code).bind(&code_storage_key).bind(&input.priority).bind(input.timeout).bind(input.memory_limit).bind(&owner).bind(key).bind(hash).bind(&input.stdin).bind(cases).bind(room)
+        sqlx::query("INSERT INTO jobs (id, status, language, code, code_storage_key, priority, timeout_seconds, memory_limit_mb,owner,request_key,request_hash,input_text,cases,battle_id,stress_spec) VALUES ($1, 'QUEUED', $2, $3, $4, $5, $6, $7,$8,$9,$10,$11,$12,$13,$14)")
+            .bind(id).bind(&input.language).bind(inline_code).bind(&code_storage_key).bind(&input.priority).bind(input.timeout).bind(input.memory_limit).bind(&owner).bind(key).bind(hash).bind(&input.stdin).bind(cases).bind(room).bind(stress)
             .execute(&mut *tx).await?;
         sqlx::query("INSERT INTO outbox (job_id, priority) VALUES ($1, $2)")
             .bind(id)
@@ -488,7 +587,7 @@ async fn get_submission(
 ) -> Result<Response, ApiError> {
     let row = sqlx::query(
         "SELECT language,priority,timeout_seconds,memory_limit_mb,
-        code,code_storage_key,input_text,cases FROM jobs WHERE id=$1 AND owner=$2",
+        code,code_storage_key,input_text,CASE WHEN battle_id IS NULL THEN cases ELSE '[]' END AS cases FROM jobs WHERE id=$1 AND owner=$2",
     )
     .bind(id)
     .bind(&owner)
@@ -628,14 +727,16 @@ async fn get_result(
     Extension(Tenant(owner)): Extension<Tenant>,
     Path(id): Path<Uuid>,
 ) -> Result<Response, ApiError> {
-    let job = sqlx::query_as::<_, OutputRow>("SELECT id,program_us,peak_kib,output_truncated,oom_killed,verdict,case_results,status,exit_code,stdout,stderr,stdout_storage_key,stderr_storage_key FROM jobs WHERE id=$1 AND owner=$2")
+    let job = sqlx::query_as::<_, OutputRow>("SELECT id,battle_id IS NOT NULL AS hidden,stress_checked,stress_report,program_us,peak_kib,output_truncated,oom_killed,verdict,case_results,status,exit_code,stdout,stderr,stdout_storage_key,stderr_storage_key FROM jobs WHERE id=$1 AND owner=$2")
         .bind(id).bind(&owner).fetch_optional(&state.db).await.map_err(|_| ApiError::Internal)?.ok_or(ApiError::NotFound)?;
     let terminal = matches!(
         job.status.as_str(),
         "COMPLETED" | "FAILED" | "TIMEOUT" | "CANCELLED"
     );
     // Outputs live together: if either key is set, both came from the backend.
-    let (stdout, stderr) = if job.stdout_storage_key.is_some() || job.stderr_storage_key.is_some() {
+    let (stdout, stderr) = if job.hidden {
+        (String::new(), String::new())
+    } else if job.stdout_storage_key.is_some() || job.stderr_storage_key.is_some() {
         state
             .storage
             .retrieve_output(
@@ -658,9 +759,14 @@ async fn get_result(
             StatusCode::ACCEPTED
         }),
         Json(JobResult {
-            program_us: job.program_us,
-            peak_kib: job.peak_kib,
-            output_truncated: job.output_truncated,
+            hidden: job.hidden,
+            stress_checked: job.stress_checked,
+            stress_report: job
+                .stress_report
+                .and_then(|s| serde_json::from_str(&s).ok()),
+            program_us: if job.hidden { None } else { job.program_us },
+            peak_kib: if job.hidden { None } else { job.peak_kib },
+            output_truncated: !job.hidden && job.output_truncated,
             oom_killed: job.oom_killed,
             verdict: job.verdict,
             cases: job
@@ -669,7 +775,7 @@ async fn get_result(
                 .unwrap_or_default(),
             job_id: job.id,
             status: job.status,
-            exit_code: job.exit_code,
+            exit_code: if job.hidden { None } else { job.exit_code },
             stdout: Some(stdout),
             stderr: Some(stderr),
         }),
@@ -725,7 +831,10 @@ async fn list_dlq(
     Query(page): Query<Page>,
 ) -> Result<Json<Vec<DlqEntry>>, ApiError> {
     let (limit, offset) = page.parse()?;
-    let rows = sqlx::query("SELECT id, language, priority, retry_count, stderr, stdout_storage_key, stderr_storage_key, dlq_at FROM jobs WHERE owner=$1 AND dlq_at IS NOT NULL ORDER BY dlq_at DESC,id DESC LIMIT $2 OFFSET $3").bind(&owner).bind(limit).bind(offset)
+    let rows = sqlx::query("SELECT id, language, priority, retry_count,
+        CASE WHEN battle_id IS NULL THEN stderr END AS stderr,
+        CASE WHEN battle_id IS NULL THEN stdout_storage_key END AS stdout_storage_key,
+        CASE WHEN battle_id IS NULL THEN stderr_storage_key END AS stderr_storage_key, dlq_at FROM jobs WHERE owner=$1 AND dlq_at IS NOT NULL ORDER BY dlq_at DESC,id DESC LIMIT $2 OFFSET $3").bind(&owner).bind(limit).bind(offset)
         .fetch_all(&state.db)
         .await
         .map_err(|_| ApiError::Internal)?;
@@ -772,18 +881,15 @@ async fn redrive_job(
     // requests cannot both reset the same DLQ row.
     let mut tx = state.db.begin().await.map_err(|_| ApiError::Internal)?;
     access::lock(&mut tx, &owner).await?;
-    if sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT FROM jobs WHERE id=$1 AND owner=$2 AND dlq_at IS NOT NULL)",
-    )
-    .bind(id)
-    .bind(&owner)
-    .fetch_one(&mut *tx)
-    .await?
-    {
+    if let Some((stress,battle))=sqlx::query_as::<_,(bool,Option<Uuid>)>(
+        "SELECT stress_spec IS NOT NULL,battle_id FROM jobs WHERE id=$1 AND owner=$2 AND dlq_at IS NOT NULL",
+    ).bind(id).bind(&owner).fetch_optional(&mut *tx).await? {
+        if stress {check_stress_slot(&mut tx,&owner).await?;}
+        if let Some(room)=battle {battles::reserve(&mut tx,room,&owner).await?;}
         state.access.reserve(&mut tx, &owner).await?;
     }
     let row = sqlx::query(
-        "UPDATE jobs SET status='QUEUED', retry_count=0, exit_code=NULL,
+        "UPDATE jobs SET status='QUEUED', retry_count=0, exit_code=NULL, passed_cases=0, stress_checked=0, stress_report=NULL,
          stdout=NULL, stderr=NULL, live_output='', oom_killed=NULL, verdict=NULL, case_results=NULL, stdout_storage_key=NULL, stderr_storage_key=NULL,
          started_at=NULL, completed_at=NULL, dlq_at=NULL,
          batch_submitted_at=NULL, executor_token=NULL, executor_lease_until=NULL
@@ -897,6 +1003,7 @@ async fn main() {
         .route("/dlq/:id/redrive", post(redrive_job))
         .route("/jobs/:id/events", get(ops::events))
         .route("/timeline", get(ops::timeline))
+        .route("/jobs/stress", post(create_stress))
         .route("/battles", post(battles::create))
         .route("/battles/:id", get(battles::status))
         .route("/battles/:id/join", post(battles::join))

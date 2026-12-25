@@ -21,9 +21,18 @@ Live Arena uses the local Docker worker. Rebuild the language images with `./scr
 
 ### Workload limits
 
-The browser schedules stress tests, growth measurements and language races as ordinary `LOW` priority jobs. Keep the Arena view open. **Stop** halts new submissions and requests cancellation of active jobs. If the tab closes, already submitted jobs can finish. Use **Job history** to inspect them. Compose defaults to 8 active jobs and 60 submissions per minute per account. A busy account can receive HTTP 429. All tools share these limits with the playground.
+**Break my code** submits one `LOW` priority job to `POST /jobs/stress`. The JSON body contains `generator`, `fast` and `reference` (each has `language` and `code`), a nonnegative integer `seed` and `rounds` from 1 through 500. The final seed must fit a signed 32-bit integer. The UI defaults to 100 rounds. Use `Idempotency-Key` to retry a submission. Each owner can have one outstanding stress job. This also counts toward the ordinary active and submission limits.
 
-- **Break my code** feeds the generator one integer seed on stdin, then runs the fast and reference solutions on identical generator output. The seed increments each round. The browser waits for both solutions before generating another input. Ten rounds plus four optional reduction attempts cost at most 38 jobs, with at most two in flight. CRLF and trailing whitespace are normalized. Failed runs and truncated stdout do not count as mismatches. The reducer keeps shorter inputs that still yield different successful outputs. Verify that the shortest example it found obeys your problem's input rules. This heuristic cannot guarantee a global minimum.
+Each program compiles once in a separate container. The worker feeds successive seeds to the generator, then runs the two solutions concurrently on each input before requesting another. Each invocation starts a fresh process with separate input and output. The same role reuses its container and scratch filesystem across rounds, so keep programs independent of files written on earlier inputs. The default budget is 2 seconds per invocation, 256 MiB per container and 180 seconds for the whole attempt. A long stress job occupies one worker until it finishes. The time budget may end the run before all 500 seeds.
+
+The worker compares UTF-8 outputs after normalizing CRLF and trailing whitespace. Failed runs and truncated output do not count as mismatches. After the first mismatch it tries up to 12 shorter inputs and keeps a reduction only when both programs succeed and still disagree. Check that reduced inputs obey your problem's rules. The heuristic cannot guarantee a global minimum.
+
+In the [reuse check](benchmarks/stress-lifecycle.json), a file written under `/tmp` by the fast solution was still present in its next iteration. A child process scheduled to write a second file left no marker. The first file was absent in a new job. Treat every invocation within a role as sharing scratch state, including attempts to reduce a failing input. For independent filesystems per case, use the standard judge.
+
+`GET /jobs/{id}/result` reports `stress_checked` every five inputs and returns `stress_report` on completion. The report includes the first failing seed, original input, shortest failing input found and both answers. Closing the tab leaves the job running. **Stop** or `POST /jobs/{id}/cancel` requests cancellation. Open the result in **Job history** to review a finished run. The playground restores the fast solution.
+
+Growth measurements and language races submit ordinary `LOW` priority jobs from the browser. Keep the Arena view open for those experiments.
+
 - **Big-O estimator** passes N on stdin for 1,000, 3,162, 10,000, 31,623 and 100,000. It runs each three times in sequence, plots the median and compares fits for `O(n)`, `O(n log n)` and `O(n²)` with a startup term. A weak signal or a poor fit yields an inconclusive result. Similar fits are flagged. This is a timing estimate for the supplied program and workload.
 - **Language race** submits four jobs together and checks each answer against the sum of squares modulo 1,000,000,007. Parallelism depends on the worker count. Only correct answers can win. A single sample per language is sensitive to host activity and runtime startup.
 
@@ -31,13 +40,17 @@ The [local meter](runners/meter.c) reports `program_us` from a monotonic wall cl
 
 ### Private code battles
 
-Create a room with `POST /battles`. The invite is a local URL containing the room ID. Each player needs an independent account. The first other account to `POST /battles/{id}/join` takes the second seat. Joining again reconnects the same account. `GET /battles/{id}` returns the problem, sides, scores, verdicts and winner to members. The console polls every 700 ms during a match. Opponent source, program output, job IDs and account names are absent.
+Create a room with `POST /battles`. Pass `{"problem":"peak"}` for Peak streak, `pairs` for Zero pairs, `climb` for Uphill run, or `random` for a server draw. An empty object selects Peak streak. Each room shares five hidden tests across both players and all attempts. The API combines two fixed edge cases with three random cases generated independently of the room ID. Every problem includes a singleton. Peak streak also checks an all-negative array, Zero pairs checks repeated zeros and duplicate complements, and Uphill run checks equal neighbors that break a strict increase. The invite is a local URL containing the room ID. Each player needs an independent account. The first other account to `POST /battles/{id}/join` takes the second seat. Joining again reconnects the same account. `GET /battles/{id}` returns the problem, sides, scores, verdicts and winner to members. The console polls every 700 ms during a match. Opponent source, program output, job IDs and account names are absent.
 
-`POST /battles/{id}/submit` accepts only `language` and `code`. The server fixes the five **Peak streak** tests, `MEDIUM` priority, a five-second timeout and 256 MiB limit. Each player may have one active attempt per room. Workers record passed cases against the current claim generation. The first accepted completion commits the winner in PostgreSQL. A later completion cannot replace it. The judge cases are part of the open-source demo and are visible in a player's own saved submission.
+`POST /battles/{id}/submit` accepts only `language` and `code`. The server sets `MEDIUM` priority, a five-second program limit per case and 256 MiB of memory. Each player may have one active attempt per room. Workers record passed cases against the current claim generation. The first accepted completion commits the winner in PostgreSQL. A later completion cannot replace it. For battle jobs, `/submission` omits all tests, `/events` suppresses live output and `/result` returns verdicts with empty stdout and stderr. This limits exposure through the app. The operator still controls the host and database.
 
 Keep the API and console bound to loopback. Use two local browser profiles for live play. Share only the [standalone replay](showcase/index.html) with remote viewers.
 
 ## Runner results and retries
+
+The [local wrapper](runners/local.sh) gives compilation up to 20 seconds. A failed or timed out build is a final build failure. The worker caches a single compiled file in memory for the duration of a multi-case attempt, up to 12 MiB. Each case receives a copy in a new container with its own temporary filesystem. Python runs bytecode, Java uses a JAR, and C++ and Rust use native executables. A retry rebuilds the program. A single case can compile and run in the same container.
+
+The meter enforces the requested wall time separately for each program process, including interpreter or JVM startup. The worker adds 30 seconds of transport slack plus the build allowance when a step compiles. An expired outer watchdog indicates an infrastructure problem. A user exit code alone cannot establish a timeout. Judge containers stay available briefly for Docker OOM inspection, then the worker removes them. A background sweep every 30 seconds removes labeled remnants seen stopped on two consecutive passes.
 
 Each [language runner](runners/) emits a JSON record on stdout. For example, a successful program printing `42` can produce the following record.
 
@@ -45,7 +58,7 @@ Each [language runner](runners/) emits a JSON record on stdout. For example, a s
 {"runner_status":"success","compilation_failed":false,"user_exit_code":0,"stdout":"42\n","stderr":"","execution_time_ms":90,"metadata":{"language":"python"}}
 ```
 
-The worker and optional Batch executor use the same [result classifier](libs/execution/src/lib.rs). Runner status reflects whether the wrapper worked. A successful wrapper can still report compilation failure or an unsuccessful program exit. Duration comes from Linux uptime. The classifier also handles legacy unstructured output.
+The worker and optional Batch executor use the same [result classifier](libs/execution/src/lib.rs). Runner status reflects whether the wrapper worked. A successful wrapper can still report compilation failure or an unsuccessful program exit. Legacy Batch wrappers use Linux uptime. Local program measurements use the monotonic clock. The classifier also handles legacy unstructured output.
 
 | Outcome | Handling |
 |---|---|
@@ -55,7 +68,7 @@ The worker and optional Batch executor use the same [result classifier](libs/exe
 | Local execution timeout | `TIMEOUT`. A judged case receives TLE. |
 | Docker-confirmed out-of-memory kill during judging | `FAILED` and MLE. No automatic retry. |
 | Retryable runner or infrastructure failure | Local workers requeue through the outbox up to `MAX_RETRIES`, then mark the failure for the DLQ. Batch uses its configured retry strategy. |
-| Lost worker | The reaper can reclaim a stale attempt. The database generation prevents a late result from overwriting the current attempt. |
+| Lost worker | Local workers renew a generation-specific heartbeat at least every three seconds while healthy. The reaper checks `REAPER_STALE_SECONDS` (default 60). Each stale requeue consumes one retry. After two retries by default, the next lost attempt enters the DLQ. A late result cannot overwrite a newer claim. |
 
 See [the local test instructions](README.md#verification) and [the recovery measurement](benchmarks/README.md#crash-recovery).
 
@@ -77,7 +90,7 @@ See [the local test instructions](README.md#verification) and [the recovery meas
 
 Use **Input & tests** in the editor. Enter stdin for a single run, or enable **Check expected output** and add up to eight cases. Try `print(int(input()) * 2)` with input `21` and expected output `42`. Change the expected value to `43` to demonstrate Wrong Answer. The API accepts either `stdin` or `tests`, with 64 KiB per input or expected output. The result contains `verdict` and an ordered `cases` array. Judging stops on the first failure. Output comparison normalizes CRLF and trims trailing whitespace. The last executed case supplies stdout and stderr. Choose **Review test cases** for a case-by-case summary. Wrong Answer shows the first differing line and column after normalization, counted in Unicode code points. Cases following a failure are marked Skipped. A successful program can have status COMPLETED and verdict Wrong Answer.
 
-TLE uses the per-case timeout plus a two-second Docker/startup allowance. Local judged cases retain their container until the worker inspects Docker’s `State.OOMKilled` flag. Only a confirmed kill produces MLE. A deliberate exit 137 or a handled memory allocation failure can produce Runtime Error. `oom_killed` in the result refers to the final case and is absent or null when inspection was unavailable. Judged cases bypass the warm pool. If you forcibly kill a worker mid-case, check for a leftover container with `docker ps -a --filter label=cjr.judge=1`. Compilation and runtime failures produce Runtime Error. This is a teaching judge for trusted programs.
+A program that exceeds its per-case wall time receives TLE. Docker startup and compilation have separate deadlines. Local judged cases retain their container until the worker inspects Docker’s `State.OOMKilled` flag. Only a confirmed kill produces MLE. A deliberate exit 137 or a handled memory allocation failure can produce Runtime Error. `oom_killed` in the result refers to the final case and is absent or null when inspection was unavailable. Judged cases bypass the warm pool. After worker loss, use `docker ps -a --filter label=cjr.judge=1` to follow automatic cleanup across two sweeps. Compilation and runtime failures produce Runtime Error. This is a teaching judge for trusted programs.
 
 `GET /jobs/{id}/events` sends Server-Sent Events with `output` snapshots and a final `done` event. The UI uses authenticated fetch with a streaming reader. Periodic snapshots are bounded to the first 64 KiB of live stdout, and are best effort. Flush output before a sleep to see it live. The result endpoint remains authoritative. Cancellation changes the row immediately, then the worker observes it and force-removes its own active container. These features target local execution. Batch submission and SQS have separate semantics.
 

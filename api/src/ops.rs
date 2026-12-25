@@ -8,6 +8,7 @@ use utoipa::OpenApi;
 #[derive(OpenApi)]
 #[openapi(
     paths(
+        super::create_stress,
         super::battles::create,
         super::battles::status,
         super::battles::join,
@@ -25,6 +26,9 @@ use utoipa::OpenApi;
         timeline
     ),
     components(schemas(
+        super::Program,
+        super::StressRequest,
+        super::battles::RoomRequest,
         super::battles::Solution,
         JobDetail,
         JobResult,
@@ -67,7 +71,7 @@ pub async fn events(
                 break;
             }
             let Ok((status, stdout)) = sqlx::query_as::<_, (String, String)>(
-                "SELECT status, COALESCE(stdout,live_output) FROM jobs WHERE id=$1 AND owner=$2",
+                "SELECT status, CASE WHEN battle_id IS NULL THEN COALESCE(stdout,live_output) ELSE '' END FROM jobs WHERE id=$1 AND owner=$2",
             )
             .bind(id)
             .bind(&owner)

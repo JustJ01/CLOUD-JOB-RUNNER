@@ -1,99 +1,99 @@
 {
   "mismatch": {
+    "attempts": 5,
     "checked": 1,
-    "seed": 42,
-    "attempts": 4,
+    "hit": {
+      "fast": "6\n",
+      "input": "-6\n",
+      "reference": "-6\n"
+    },
     "original": {
-      "input": "-6 -9 -1 -2 -2 -5 -6 8\n",
       "fast": "39\n",
+      "input": "-6 -9 -1 -2 -2 -5 -6 8\n",
       "reference": "-23\n"
     },
-    "hit": {
-      "input": "-6\n",
-      "fast": "6\n",
-      "reference": "-6\n"
-    }
+    "seed": 42
   },
   "race": [
     {
       "language": "python",
-      "ms": 20.606,
-      "kib": 9664,
-      "at": 1718,
+      "ms": 16.139,
+      "kib": 9964,
+      "at": 1590,
       "correct": true
     },
     {
       "language": "cpp",
-      "ms": 3.073,
-      "kib": 3592,
-      "at": 3532,
-      "correct": true
-    },
-    {
-      "language": "java",
-      "ms": 78.87,
-      "kib": 38060,
-      "at": 5509,
+      "ms": 1.151,
+      "kib": 3420,
+      "at": 3174,
       "correct": true
     },
     {
       "language": "rust",
-      "ms": 0.814,
-      "kib": 1636,
-      "at": 7252,
+      "ms": 1.243,
+      "kib": 1756,
+      "at": 4497,
+      "correct": true
+    },
+    {
+      "language": "java",
+      "ms": 70.106,
+      "kib": 37428,
+      "at": 6769,
       "correct": true
     }
   ],
   "growth": [
     {
       "n": 1000,
-      "ms": 14.284,
+      "ms": 12.323,
       "samples": [
-        12.41,
-        14.284,
-        22.027
+        12.172,
+        12.323,
+        13.147
       ]
     },
     {
       "n": 3162,
-      "ms": 16.052,
+      "ms": 15.888,
       "samples": [
-        15.451,
-        16.052,
-        16.958
+        14.28,
+        15.888,
+        21.159
       ]
     },
     {
       "n": 10000,
-      "ms": 27.054,
+      "ms": 22.966,
       "samples": [
-        24.486,
-        27.054,
-        31.894
+        22.918,
+        22.966,
+        23.777
       ]
     },
     {
       "n": 31623,
-      "ms": 57.413,
+      "ms": 54.876,
       "samples": [
-        50.141,
-        57.413,
-        68.444
+        54.539,
+        54.876,
+        55.108
       ]
     },
     {
       "n": 100000,
-      "ms": 144.89,
+      "ms": 150.752,
       "samples": [
-        141.363,
-        144.89,
-        146.937
+        143.374,
+        150.752,
+        152.502
       ]
     }
   ],
   "battle": [
     {
-      "ms": 17,
+      "ms": 16,
       "host": {
         "passed": 0,
         "status": "Ready"
@@ -105,7 +105,7 @@
       "winner": null
     },
     {
-      "ms": 63,
+      "ms": 78,
       "host": {
         "passed": 0,
         "status": "QUEUED"
@@ -117,7 +117,7 @@
       "winner": null
     },
     {
-      "ms": 254,
+      "ms": 269,
       "host": {
         "passed": 0,
         "status": "RUNNING"
@@ -129,7 +129,7 @@
       "winner": null
     },
     {
-      "ms": 1564,
+      "ms": 2905,
       "host": {
         "passed": 1,
         "status": "RUNNING"
@@ -141,7 +141,7 @@
       "winner": null
     },
     {
-      "ms": 3279,
+      "ms": 4222,
       "host": {
         "passed": 2,
         "status": "RUNNING"
@@ -153,7 +153,7 @@
       "winner": null
     },
     {
-      "ms": 5162,
+      "ms": 5737,
       "host": {
         "passed": 3,
         "status": "RUNNING"
@@ -165,7 +165,7 @@
       "winner": null
     },
     {
-      "ms": 7047,
+      "ms": 7050,
       "host": {
         "passed": 3,
         "status": "Wrong Answer"
@@ -177,7 +177,7 @@
       "winner": null
     },
     {
-      "ms": 7078,
+      "ms": 7080,
       "host": {
         "passed": 3,
         "status": "Wrong Answer"
@@ -189,7 +189,7 @@
       "winner": null
     },
     {
-      "ms": 7279,
+      "ms": 7271,
       "host": {
         "passed": 3,
         "status": "Wrong Answer"
@@ -201,7 +201,7 @@
       "winner": null
     },
     {
-      "ms": 8801,
+      "ms": 9701,
       "host": {
         "passed": 3,
         "status": "Wrong Answer"
@@ -213,7 +213,7 @@
       "winner": null
     },
     {
-      "ms": 9936,
+      "ms": 11035,
       "host": {
         "passed": 3,
         "status": "Wrong Answer"
@@ -225,7 +225,7 @@
       "winner": null
     },
     {
-      "ms": 11460,
+      "ms": 12365,
       "host": {
         "passed": 3,
         "status": "Wrong Answer"
@@ -237,7 +237,7 @@
       "winner": null
     },
     {
-      "ms": 12785,
+      "ms": 13686,
       "host": {
         "passed": 3,
         "status": "Wrong Answer"
@@ -249,7 +249,7 @@
       "winner": null
     },
     {
-      "ms": 14304,
+      "ms": 15008,
       "host": {
         "passed": 3,
         "status": "Wrong Answer"

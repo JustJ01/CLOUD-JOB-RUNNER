@@ -1,6 +1,7 @@
 {
+  "runner_sources_sha256": "da3a8eebe71f09d199ffd84e89667c0277a4520fbe8572e40a3b4707257596ac",
   "logical_cpus": 4,
-  "memory_bytes": 4106862592,
+  "memory_bytes": 4106858496,
   "go_max_procs": "4",
   "k6": "k6.exe v2.4.0 (commit/dd9395906d, go1.26.11, windows/amd64)",
   "stage_clock": "Linux /proc/uptime at DB transitions (10 ms)",
